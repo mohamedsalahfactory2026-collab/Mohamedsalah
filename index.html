@@ -543,7 +543,7 @@ const FIREBASE_CONFIG = {
   P.imp = () => `<div class="card"><h2>استيراد من Excel</h2><p class="muted">انسخ الخلايا من Excel (بدون العناوين أو معها) والصقها هنا، أو اختر ملف Excel (xlsx / xls) أو CSV. الأسماء الموجودة تُتجاهل. لا تستورد الرصيد الافتتاحي مرتين.</p>
     <div class="row"><div><label>ماذا تستورد؟</label><select data-im="t">${[["items", "أصناف (وأرصدتها الافتتاحية)"], ["supp", "موردون"], ["cust", "عملاء"]].map(o => `<option value="${o[0]}"${IM.t === o[0] ? " selected" : ""}>${o[1]}</option>`).join("")}</select></div></div>
     <p>الأعمدة بالترتيب: <b>${IMC[IM.t]}</b></p><textarea id="imtx" rows="8" style="width:100%" placeholder="الصق هنا"></textarea>
-    <label><input type="checkbox" id="imh" checked> السطر الأول عناوين (يُتجاهل)</label><div class="acts"><button class="btn" data-act="imfile">📂 ملف Excel / CSV</button><button class="btn main" data-act="imgo">استيراد</button></div></div>`;
+    <label><input type="checkbox" id="imh" checked> السطر الأول عناوين (يُتجاهل)</label><div class="acts"><button class="btn" data-act="x-tpl">📥 تحميل نموذج Excel جاهز</button><button class="btn" data-act="imfile">📂 ملف Excel / CSV</button><button class="btn main" data-act="imgo">استيراد</button></div></div>`;
   function imGo(){
     const tx = $("imtx").value.trim(); if (!tx) return toast("الصق البيانات أولاً");
     const nn = x => +String(x || "").replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/,/g, "") || 0;
@@ -934,6 +934,15 @@ const FIREBASE_CONFIG = {
     else if (a === "x-pso") { const o = byId(db.supplyorders, b.dataset.id); if (o) { const rem = soRem(o), dv = r2(o.qty - rem);
       printHTML(head("أمر توريد رقم " + o.no) + `<div>التاريخ: ${esc(o.date)}</div><br>` + tbl(["المورد", "الصنف", "السعر المتفق عليه", "الكمية الإجمالية المتفق عليها", "الكمية الموردة حتى الآن", "الكمية المتبقية"], [[esc(pname("s", o.pid)), esc(soName(o)), money(o.price), num(o.qty), num(dv), num(Math.max(rem, 0))]]) + `<p>الحالة: <b>${rem > 0 ? "مفتوح" : "مكتمل"}</b></p>${o.note ? "<p><b>ملاحظات:</b> " + esc(o.note) + "</p>" : ""}`); } }
     else if (a === "x-dso") { const o = byId(db.supplyorders, b.dataset.id); if (o && window.confirm("حذف أمر التوريد؟")) { db.supplyorders = db.supplyorders.filter(x => x.id !== o.id); save(); render(); } } });
+  /* ===== نموذج Excel جاهز للاستيراد ===== */
+  $("main").addEventListener("click", e => { if (!e.target.closest('[data-act="x-tpl"]')) return; const t = IM.t, hd = IMC[t].split(" | "), wn = (db.whs[0] || {}).name || "المخزن الرئيسي", d0 = today();
+    const ex = {items: [["عصير تفاح 1 لتر", "كرتونة", "منتج", wn, 100, 25, 20, d0, addD(d0, 180)], ["علبة فارغة", "قطعة", "خامة", wn, 500, 2, 100, "", ""]], supp: [["شركة المثال للتوريدات", "01000000000", 0, "ملاحظة اختيارية"]], cust: [["محل المثال", "01000000000", 0, "ملاحظة اختيارية"]]}[t];
+    const tips = {items: ["النوع: اكتب «خامة» أو «منتج».", "المخزن: اسم مخزن موجود في البرنامج (لو الكمية صفر اتركه فارغاً).", "الكمية وسعر الوحدة: رصيد افتتاحي للصنف في المخزن.", "حد الطلب (اختياري): يظهر التنبيه عند اقتراب الرصيد منه.", "تاريخ الإنتاج والانتهاء (اختياري): بصيغة 2026-12-31 أو 31/12/2026."], supp: ["رصيد سابق: رقم موجب = مستحق للمورد علينا، رقم سالب = المورد مدين لنا."], cust: ["رصيد سابق: رقم موجب = العميل مدين لنا، رقم سالب = للعميل رصيد دائن عندنا."]}[t].concat(["اكتب بياناتك في الورقة الأولى «البيانات» تحت العناوين، ولا تغيّر ترتيب الأعمدة.", "الأسماء الموجودة في البرنامج تُتجاهل عند الاستيراد.", "ورقة «مثال» للاطلاع فقط ولا تُستورد."]);
+    const nm = {items: "أصناف", supp: "موردين", cust: "عملاء"}[t];
+    if (typeof XLSX !== "undefined") { try { const wb = XLSX.utils.book_new(); wb.Workbook = {Views: [{RTL: true}]};
+      [["البيانات", [hd]], ["مثال", [hd].concat(ex)], ["تعليمات", tips.map(x => [x])]].forEach(s => { const ws = XLSX.utils.aoa_to_sheet(s[1]); ws["!cols"] = hd.map(() => ({wch: 22})); XLSX.utils.book_append_sheet(wb, ws, s[0]); });
+      XLSX.writeFile(wb, "نموذج استيراد " + nm + ".xlsx"); return toast("تم تحميل النموذج ✓ املأ ورقة «البيانات» ثم ارفعه"); } catch(err){} }
+    download("نموذج استيراد " + nm + ".csv", "text/csv", "\ufeff" + [hd].concat(ex).map(r => r.join(",")).join("\n")); toast("تم تحميل النموذج (CSV) — احذف سطر المثال قبل الاستيراد"); });
   render();
 })();
 </script>
