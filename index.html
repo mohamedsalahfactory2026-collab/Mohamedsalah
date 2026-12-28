@@ -342,7 +342,7 @@ const FIREBASE_CONFIG = {
   }
   function partyPage(kind){
     const isC = kind === "c", arr = isC ? db.customers : db.suppliers;
-    const rows = arr.map(p => { const b = bal(kind, p.id); return [esc(p.name), esc(p.phone || ""), `<b class="${b > 0 ? "neg" : ""}">${money(b)}</b>`, B("stmt", p.id, "كشف حساب", "", kind) + B("pay", p.id, isC ? "تحصيل" : "سداد", "", kind) + B("eparty", p.id, "تعديل", "", kind) + B("dparty", p.id, "حذف", "d", kind)]; });
+    const rows = arr.map(p => { const b = bal(kind, p.id); return [esc(p.name), esc(p.phone || ""), `<b style="color:${b > 0 ? "#c0392b" : b < 0 ? "#27ae60" : "inherit"}">${money(Math.abs(b))}${b ? " " + (isC ? (b > 0 ? "(عليه / مدين)" : "(له / دائن)") : (b > 0 ? "(له / دائن)" : "(عليه / مدين)")) : ""}</b>`, B("stmt", p.id, "كشف حساب", "", kind) + B("pay", p.id, isC ? "تحصيل" : "سداد", "", kind) + B("eparty", p.id, "تعديل", "", kind) + B("dparty", p.id, "حذف", "d", kind)]; });
     return `<div class="card"><h2><span>${isC ? "العملاء" : "الموردون"}</span><button class="btn main" data-act="nparty" data-k="${kind}">+ ${isC ? "عميل جديد" : "مورد جديد"}</button></h2>${tbl(["الاسم", "الهاتف", isC ? "المديونية" : "المستحق له", ""], rows)}</div>`;
   }
   const P = {
@@ -459,7 +459,7 @@ const FIREBASE_CONFIG = {
     else if (a === "nparty" || a === "eparty") {
       const arr = k === "c" ? db.customers : db.suppliers, p = a === "eparty" ? byId(arr, id) : null;
       const v = await ask(p ? "تعديل" : (k === "c" ? "عميل جديد" : "مورد جديد"), [{k: "name", label: "الاسم", value: p ? p.name : ""}, {k: "phone", label: "الهاتف", value: p ? p.phone : ""}, {k: "note", label: "ملاحظات (تظهر عند اختيار الحساب)", value: p ? p.note : ""}, {k: "open", label: k === "c" ? "رصيد سابق (موجب = العميل مدين لنا، سالب = للعميل رصيد دائن عندنا)" : "رصيد سابق (موجب = مستحق للمورد علينا، سالب = المورد مدين لنا)", type: "number", value: p ? p.open : 0}]);
-      if (!v) return; if (!v.name) return toast("اكتب الاسم"); v.open = r2(v.open); if (p) Object.assign(p, v); else arr.push({id: uid(), name: v.name, phone: v.phone, open: v.open, note: v.note}); save(); render();
+      if (!v) return; if (!v.name) return toast("اكتب الاسم"); v.open = r2(v.open); v.phone = normPhone(v.phone); if (p) Object.assign(p, v); else arr.push({id: uid(), name: v.name, phone: v.phone, open: v.open, note: v.note}); save(); render();
     }
     else if (a === "dparty") {
       const used = (k === "c" ? db.sales : db.purchases).some(d => d.pid === id) || db.payments.some(p => p.type === k && p.pid === id); if (used) return toast("له حركات مسجلة، لا يمكن حذفه");
@@ -555,7 +555,7 @@ const FIREBASE_CONFIG = {
       if (r[3] && nn(r[4]) > 0) { let w = db.whs.find(x => x.name === r[3]); if (!w) { w = {id: uid(), name: r[3]}; db.whs.push(w); } db.opens.push({id: uid(), date: today(), iid: it.id, wid: w.id, qty: nn(r[4]), price: nn(r[5])}); o++; }
       if (nn(r[6]) > 0) it.minq = nn(r[6]);
       { const pdt = dt(r[7]), ext = dt(r[8]), q = nn(r[4]); if (ext) { it.batches = it.batches || []; if (!it.batches.some(b => b.exp === ext && b.q === q && (b.pd || "") === pdt)) it.batches.push({q, pd: pdt, exp: ext, ref: "استيراد Excel"}); } } });
-    else { const arr = IM.t === "supp" ? db.suppliers : db.customers; rows.forEach(r => { if (!r[0] || arr.some(x => x.name === r[0])) return; arr.push({id: uid(), name: r[0], phone: r[1] || "", open: r2(nn(r[2])), note: r[3] || ""}); n++; }); }
+    else { const arr = IM.t === "supp" ? db.suppliers : db.customers; rows.forEach(r => { if (!r[0] || arr.some(x => x.name === r[0])) return; arr.push({id: uid(), name: r[0], phone: normPhone(r[1]), open: r2(nn(r[2])), note: r[3] || ""}); n++; }); }
     save(); render(); toast("تم استيراد " + n + " سجل" + (o ? " و" + o + " رصيد افتتاحي" : ""));
   }
   const lg = t => { db.log = db.log || []; db.log.push({id: uid(), t: Date.now(), u: CU ? CU.user : "—", a: t}); };
@@ -776,7 +776,7 @@ const FIREBASE_CONFIG = {
   /* ===== وحدات مرنة + زر الخزينة + فلتر الجرد + تقرير التصنيع ===== */
   const allUnits = () => [...new Set([...C.units, "شيكارة", "طن", "متر", ...(db.set.units || [])])];
   const _ask0 = ask;
-  ask = async function(t, f, ok){ const p0 = _ask0(t, f, ok); injectUnitBtn(); const v = await p0; if (v && v.unit === "__new") { const n = await _ask0("وحدة قياس جديدة", [{k: "u", label: "اسم الوحدة (مثال: شيكارة، طن، متر)"}]); const u = n && (n.u || "").trim();
+  ask = async function(t, f, ok){ f = sideFields(f); const p0 = _ask0(t, f, ok); injectUnitBtn(); syncSide(); const v = await p0; if (v && v.side !== undefined) { const a0 = Math.abs(+v.open || 0); v.open = v.side === "neg" ? -a0 : a0; delete v.side; } if (v && v.unit === "__new") { const n = await _ask0("وحدة قياس جديدة", [{k: "u", label: "اسم الوحدة (مثال: شيكارة، طن، متر)"}]); const u = n && (n.u || "").trim();
       if (u) { db.set.units = db.set.units || []; if (!allUnits().includes(u)) db.set.units.push(u); save(); v.unit = u; } else v.unit = allUnits()[0]; } return v; };
   unitOpts = () => allUnits().map(u => [u, u]).concat([["__new", "➕ وحدة جديدة…"]]);
   const whKind = w => { const x = byId(db.whs, w) || {}; if (x.kind) return x.kind; if (/منتج|تام/.test(x.name || "")) return "fin"; if (/خام|مستلزم/.test(x.name || "")) return "raw"; return "all"; };
@@ -943,6 +943,15 @@ const FIREBASE_CONFIG = {
       [["البيانات", [hd]], ["مثال", [hd].concat(ex)], ["تعليمات", tips.map(x => [x])]].forEach(s => { const ws = XLSX.utils.aoa_to_sheet(s[1]); ws["!cols"] = hd.map(() => ({wch: 22})); XLSX.utils.book_append_sheet(wb, ws, s[0]); });
       XLSX.writeFile(wb, "نموذج استيراد " + nm + ".xlsx"); return toast("تم تحميل النموذج ✓ املأ ورقة «البيانات» ثم ارفعه"); } catch(err){} }
     download("نموذج استيراد " + nm + ".csv", "text/csv", "\ufeff" + [hd].concat(ex).map(r => r.join(",")).join("\n")); toast("تم تحميل النموذج (CSV) — احذف سطر المثال قبل الاستيراد"); });
+  /* ===== الهاتف كنص + حالة الرصيد (له / عليه) ===== */
+  function normPhone(s){ s = String(s == null ? "" : s).trim().replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d)); const d = s.replace(/\D/g, ""); return d.length === 10 && d[0] === "1" ? "0" + d : s; }
+  function sideFields(f){ const i = f.findIndex(x => x.k === "open" && /رصيد سابق/.test(x.label || "")); if (i < 0) return f; const cust = /العميل/.test(f[i].label), cur = +f[i].value || 0; f = f.slice();
+    f.splice(i + 1, 0, {k: "side", label: "حالة الرصيد", options: cust ? [["pos", "عليه (مدين)"], ["neg", "له (دائن)"]] : [["pos", "له (دائن)"], ["neg", "عليه (مدين)"]], value: cur < 0 ? "neg" : "pos"}); return f; }
+  function syncSide(){ const d = $("dlg"), o = d.querySelector('[name="open"]'), s = d.querySelector('[name="side"]'); if (!o || !s) return;
+    o.addEventListener("input", () => { const v = parseFloat(o.value); if (!isNaN(v) && v !== 0) s.value = v < 0 ? "neg" : "pos"; });
+    s.addEventListener("change", () => { const v = parseFloat(o.value); if (!isNaN(v) && v !== 0) o.value = (s.value === "neg" ? -1 : 1) * Math.abs(v); }); }
+  let phFixed = false; const _rn3 = render; render = function(){ _rn3(); if (!phFixed && CU && CU.role === "admin" && db.customers.length + db.suppliers.length) { phFixed = true; let ch = false;
+      db.customers.concat(db.suppliers).forEach(p => { const n = normPhone(p.phone); if (n !== (p.phone == null ? "" : p.phone)) { p.phone = n; ch = true; } }); if (ch) save(); } };
   render();
 })();
 </script>
