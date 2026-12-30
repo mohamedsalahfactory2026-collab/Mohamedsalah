@@ -4,6 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>برنامج حسابات ومخازن وتصنيع</title>
+<meta name="description" content="نظام حسابات ومخازن وتصنيع للمصانع مع إخفاء/إظهار الأسعار وتصنيف الأصناف إلى مجموعات وأكواد">
+<meta property="og:title" content="برنامج حسابات ومخازن وتصنيع">
+<meta property="og:description" content="نظام حسابات ومخازن وتصنيع للمصانع مع إخفاء/إظهار الأسعار وتصنيف الأصناف إلى مجموعات وأكواد">
 <style>
 /* =====================================================
    الألوان: غيّر --accent و --accent-text في الوضعين
@@ -90,6 +93,7 @@ const CONFIG = {
   currency: "ج.م",
   vat: 14,                      // نسبة الضريبة المضافة الثابتة
   units: ["كيلو", "جرام", "لتر", "كرتونة", "علبة", "رول", "قطعة", "عدد"],   // وحدات البيع والشراء
+  groups: ["كراتين", "مواد تغليف", "مواد تصنيع / خامات", "منتج تام", "مستلزمات أخرى"],   // المجموعات الافتراضية للأصناف
   expenseTypes: ["إيجار", "كهرباء", "نقل", "عمالة", "صيانة", "أخرى"],
   defaultTheme: "auto"                      // "auto" أو "light" أو "dark"
 };
@@ -113,7 +117,7 @@ const FIREBASE_CONFIG = {
   const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const byId = (a, id) => a.find(x => x.id === id);
-  const EMPTY = () => ({log: [], users: [], items: [], whs: [], transfers: [], prod: [], opens: [], customers: [], suppliers: [], sales: [], purchases: [], payments: [], expenses: [], set: {company: C.company, currency: C.currency, cashOpen: 0, nextSale: 1, nextPur: 1, nextProd: 1, defWh: "", defFin: "", defRaw: "", lastBackup: 0}});
+  const EMPTY = () => ({log: [], users: [], items: [], whs: [], transfers: [], prod: [], opens: [], customers: [], suppliers: [], sales: [], purchases: [], payments: [], expenses: [], set: {company: C.company, currency: C.currency, cashOpen: 0, nextSale: 1, nextPur: 1, nextProd: 1, defWh: "", defFin: "", defRaw: "", lastBackup: 0, groups: []}});
   let db = EMPTY(), idb = null, tt = null;
   const toast = m => { const t = $("toast"); t.textContent = m; t.hidden = false; clearTimeout(tt); tt = setTimeout(() => t.hidden = true, 2400); };
 
@@ -159,7 +163,7 @@ const FIREBASE_CONFIG = {
     waits.push(new Promise(res => unsubs.push(fs.doc("meta/settings").onSnapshot(d => { if (d.exists) { db.set = Object.assign(EMPTY().set, d.data()); shadow.set = JSON.stringify(db.set); } res(); if (!d.metadata.hasPendingWrites) sched(); }, () => res()))));
     waits.push(new Promise(res => unsubs.push(fs.collection("users").onSnapshot(q => { db.users = q.docs.map(d => Object.assign({id: d.id}, d.data())); const me = db.users.find(x => x.id === CU.id); if (me) CU = Object.assign({id: CU.id}, me);
       if (CU.role === "admin") q.docs.forEach(d => { const x = d.data(); if (!x.perms && x.role !== "admin") fs.doc("users/" + d.id).update({perms: TPL[x.role] || {}}).catch(() => {}); }); res(); sched(); }, () => res()))));
-    await Promise.all(waits); startMsgs(); tab = "home"; render();
+    await Promise.all(waits); hidePrices = isWhOnlyUser(CU); startMsgs(); tab = "home"; render();
   }
   auth.onAuthStateChanged(u => { unsubs.splice(0).forEach(f => f()); if (u) start(u); else { CU = null; db = EMPTY(); render(); } });
   window.addEventListener("beforeunload", e => { if (saveT) { e.preventDefault(); e.returnValue = ""; } });
@@ -204,7 +208,29 @@ const FIREBASE_CONFIG = {
   const inR = (d, a, b) => (!a || d >= a) && (!b || d <= b);
 
   /* ---------- الجداول (للعرض والتصدير والطباعة) ---------- */
-  let R = {from: today().slice(0, 8) + "01", to: today(), wid: ""}, S = {kind: "c", id: "", from: "", to: ""}, tab = "home", BP = "", Q = {m: "pur", tax: "all", pid: ""};
+  let R = {from: today().slice(0, 8) + "01", to: today(), wid: "", grp: ""}, S = {kind: "c", id: "", from: "", to: ""}, tab = "home", BP = "", Q = {m: "pur", tax: "all", pid: ""};
+  let hidePrices = false, IF = {q: "", grp: ""}, IG = "";
+  const CNT = {};
+  const allGroups = () => [...new Set([...C.groups, ...(db.set.groups || []), ...db.items.map(i => (i.group || "").trim()).filter(Boolean)])];
+  const addGroup = (g, skipSave) => { g = String(g || "").trim(); if (!g) return ""; db.set.groups = db.set.groups || []; if (!allGroups().includes(g)) { db.set.groups.push(g); if (!skipSave) save(); } return g; };
+  const matchGroup = (it, g) => !g || (g === "__none" ? !(it.group || "").trim() : (it.group || "").trim() === g);
+  const groupOpts = (sel, ph) => { const hasNone = db.items.some(i => !(i.group || "").trim());
+    return `<option value="">${ph || "كل المجموعات"}</option>` + allGroups().map(g => `<option value="${esc(g)}"${g === sel ? " selected" : ""}>${esc(g)}</option>`).join("") + (hasNone ? `<option value="__none"${sel === "__none" ? " selected" : ""}>بدون مجموعة</option>` : ""); };
+  const groupFieldOpts = () => [["", "— بدون مجموعة —"]].concat(allGroups().map(g => [g, g]), [["__new", "➕ مجموعة جديدة…"]]);
+  const defaultGroupFor = kind => kind === "fin" ? "منتج تام" : "مواد تصنيع / خامات";
+  const nextItemCode = () => { let mx = 100; db.items.forEach(it => { const m = String(it.code || "").trim().match(/^\d+$/); if (m) { const n = +m[0]; if (n > mx && n < 10000000) mx = n; } }); return String(mx + 1); };
+  const grpLabel = g => g === "__none" ? "بدون مجموعة" : g;
+  const hideBtnHTML = () => `<button type="button" class="btn${hidePrices ? " main" : ""}" data-act="x-toggle-prices">${hidePrices ? "👁️ إظهار الأسعار والفلوس" : "🙈 إخفاء الأسعار والفلوس"}</button>`;
+  const isWhOnlyUser = u => !!(u && u.role !== "admin" && ["fin", "jv", "cash", "pur", "sales", "party"].every(s => lvlOf(u, s) === 0) && ["whs", "inv", "items", "trf"].some(s => lvlOf(u, s) >= 1));
+  const filteredItems = () => { const q = (IF.q || "").trim().toLowerCase();
+    return db.items.filter(it => matchGroup(it, IF.grp) && (!q || (it.name || "").toLowerCase().includes(q) || String(it.code || "").toLowerCase().includes(q))); };
+  const itemsTableHTML = () => {
+    const list = filteredItems();
+    const rows = list.map(it => { const q = stock(it.id), c = ic(it.id); return [esc(it.code || "—"), esc(it.name), esc(it.group || "—"), it.kind === "fin" ? "منتج تام" : "خامة", esc(it.unit), `<span class="${q < 0 ? "neg" : ""}">${num(q)}</span>`, money(c.last), money(c.avg),
+      (it.kind === "fin" ? B("bom", it.id, "التركيبة (" + (it.bom || []).length + ")") : "") + B("eitem", it.id, "تعديل") + B("ditem", it.id, "حذف", "d")]; });
+    return tbl(["الكود", "الصنف", "المجموعة", "النوع", "الوحدة", "الرصيد (كل المخازن)", "آخر سعر", "متوسط التكلفة", ""], rows) +
+      `<p class="muted" style="margin-top:6px">عرض ${list.length} من ${db.items.length} صنف</p>`;
+  };
   const DS = {
     daily(){ const m = {}, add = (d, k, v) => { if (inR(d, R.from, R.to)) (m[d] = m[d] || {s: 0, p: 0, e: 0, c: 0})[k] += v; };
       db.sales.forEach(x => add(x.date, "s", x.total)); db.purchases.forEach(x => add(x.date, "p", x.total)); db.expenses.forEach(x => add(x.date, "e", x.amount)); db.payments.forEach(x => { if (x.type === "c") add(x.date, "c", x.amount); });
@@ -226,9 +252,13 @@ const FIREBASE_CONFIG = {
       db.suppliers.forEach(c => { const b = bal("s", c.id); if (b) rows.push([c.name, "مورد", b < 0 ? -b : 0, b > 0 ? b : 0]); });
       rows.forEach(r => { dm += r[2]; dc += r[3]; });
       return {title: "ميزان مراجعة العملاء والموردين — الفرق " + num(dm - dc), h: ["الحساب", "النوع", "عليه (مدين)", "له (دائن)"], rows: rows, sum: true, sumFrom: 2}; },
-    stockVal(){ const w = R.wid || undefined;
-      return {title: "تقييم المخزون — " + (w ? whName(w) : "كل المخازن"), h: ["الصنف", "النوع", "الوحدة", "الرصيد", "آخر سعر", "متوسط التكلفة", "القيمة بآخر سعر", "القيمة بالمتوسط"],
-        rows: db.items.map(it => { const q = mv(it.id, w), c = ic(it.id); return [it.name, it.kind === "fin" ? "منتج تام" : "خامة", it.unit, num(q), c.last, c.avg, r2(q * c.last), r2(q * c.avg)]; }).filter(r => r[3] !== "0"), sum: true, sumFrom: 6}; },
+    stockVal(){ const w = R.wid || undefined, g = R.grp || "";
+      const list = db.items.filter(it => matchGroup(it, g)).map(it => ({it, q: mv(it.id, w), c: ic(it.id)})).filter(x => x.q !== 0);
+      const ttl = "تقييم المخزون — " + (w ? whName(w) : "كل المخازن") + (g ? " — المجموعة: " + grpLabel(g) : "");
+      if (hidePrices) return {title: ttl, h: ["الكود", "الصنف", "المجموعة", "النوع", "الوحدة", "الرصيد"],
+        rows: list.map(({it, q}) => [it.code || "", it.name, it.group || "", it.kind === "fin" ? "منتج تام" : "خامة", it.unit, num(q)]), sum: false};
+      return {title: ttl, h: ["الكود", "الصنف", "المجموعة", "النوع", "الوحدة", "الرصيد", "آخر سعر", "متوسط التكلفة", "القيمة بآخر سعر", "القيمة بالمتوسط"],
+        rows: list.map(({it, q, c}) => [it.code || "", it.name, it.group || "", it.kind === "fin" ? "منتج تام" : "خامة", it.unit, num(q), c.last, c.avg, r2(q * c.last), r2(q * c.avg)]), sum: true, sumFrom: 8}; },
     prodAll(){ return {title: "أوامر التصنيع وتكلفتها", h: ["الرقم", "التاريخ", "المنتج", "الكمية", "تكلفة الوحدة", "تكلفة الخامات", "مصاريف إضافية", "إجمالي التكلفة"],
         rows: db.prod.filter(p => inR(p.date, R.from, R.to)).map(p => [String(p.no), p.date, (byId(db.items, p.pid) || {}).name || "—", num(p.qty), p.unit, r2(p.cost - p.extra), p.extra, p.cost]), sum: true, sumFrom: 5}; },
     profit(){ const m = {};
@@ -359,9 +389,12 @@ const FIREBASE_CONFIG = {
     sales: () => invoiceForm("sales"), pur: () => invoiceForm("pur"),
     cust: () => partyPage("c"), supp: () => partyPage("s"),
     items(){
-      const rows = db.items.map(it => { const q = stock(it.id), c = ic(it.id); return [esc(it.name), it.kind === "fin" ? "منتج تام" : "خامة", esc(it.unit), `<span class="${q < 0 ? "neg" : ""}">${num(q)}</span>`, money(c.last), money(c.avg),
-        (it.kind === "fin" ? B("bom", it.id, "التركيبة (" + (it.bom || []).length + ")") : "") + B("eitem", it.id, "تعديل") + B("ditem", it.id, "حذف", "d")]; });
-      return `<div class="card"><h2><span>الأصناف (خامات ومنتجات تامة)</span><button class="btn main" data-act="nitem">+ صنف جديد</button></h2>${tbl(["الصنف", "النوع", "الوحدة", "الرصيد (كل المخازن)", "آخر سعر", "متوسط التكلفة", ""], rows)}<p class="muted" style="margin-top:8px">الخامة: آخر سعر ومتوسط من المشتريات والرصيد الافتتاحي. المنتج التام: من أوامر التصنيع.</p></div>`;
+      return `<div class="card"><h2><span>الأصناف (خامات ومنتجات تامة)</span><button class="btn main" data-act="nitem">+ صنف جديد</button></h2>
+      <div class="row" style="margin-bottom:10px"><div><label>بحث بالاسم أو الكود</label><input type="search" id="iq" placeholder="اكتب اسم الصنف أو الكود…" value="${esc(IF.q)}"></div>
+      <div><label>فلتر حسب المجموعة</label><select id="igf">${groupOpts(IF.grp, "كل المجموعات")}</select></div>
+      ${(IF.q || IF.grp) ? `<div style="flex:0 0 auto"><button type="button" class="btn" data-act="x-iclear">مسح الفلتر</button></div>` : ""}</div>
+      <div id="itemsTbl">${itemsTableHTML()}</div>
+      <p class="muted" style="margin-top:8px">الخامة: آخر سعر ومتوسط من المشتريات والرصيد الافتتاحي. المنتج التام: من أوامر التصنيع.</p></div>`;
     },
     bom(){
       const p = byId(db.items, BP); if (!p) return P.items(); const b = p.bom || [];
@@ -370,10 +403,10 @@ const FIREBASE_CONFIG = {
       return `<div class="card"><h2><span>وصفة: ${esc(p.name)} (لكل ${esc(p.unit)})</span><span><button class="btn main" data-act="addbom">+ خامة</button> <button class="btn" data-act="bomback">رجوع</button></span></h2>${tbl(["الخامة", "الوحدة", "الكمية", "متوسط السعر", "التكلفة", ""], rows)}<div class="tot g"><span>تكلفة الوحدة التقديرية</span><span>${money(t)}</span></div></div>`;
     },
     whs(){
-      const wr = db.whs.map(w => [esc(w.name), money(invVal(w.id)), B("dwh", w.id, "حذف", "d")]);
+      const wr = db.whs.map(w => hidePrices ? [esc(w.name), B("dwh", w.id, "حذف", "d")] : [esc(w.name), money(invVal(w.id)), B("dwh", w.id, "حذف", "d")]);
       const tr = db.transfers.slice(-15).reverse().map(t => [esc(t.date), esc((byId(db.items, t.iid) || {}).name || "—"), num(t.qty), esc(whName(t.from)), esc(whName(t.to)), B("dtr", t.id, "حذف", "d")]);
-      return `<div class="card"><h2><span>المخازن</span><span><button class="btn main" data-act="nwh">+ مخزن</button> <button class="btn" data-act="ntr">⇄ تحويل</button> <button class="btn" data-act="nopen">+ رصيد افتتاحي</button></span></h2>${tbl(["المخزن", "قيمته (بمتوسط التكلفة)", ""], wr)}</div>
-      <div class="card"><h2>تقييم المخزون</h2><div class="row"><div><label>المخزن</label><select data-r="wid">${whOpts(R.wid, "كل المخازن")}</select></div></div>${dsHTML(DS.stockVal())}${dsBar("stockVal")}</div>
+      return `<div class="card"><h2><span>المخازن</span><span><button class="btn main" data-act="nwh">+ مخزن</button> <button class="btn" data-act="ntr">⇄ تحويل</button> <button class="btn" data-act="nopen">+ رصيد افتتاحي</button></span></h2>${tbl(hidePrices ? ["المخزن", ""] : ["المخزن", "قيمته (بمتوسط التكلفة)", ""], wr)}</div>
+      <div class="card"><h2><span>تقييم المخزون</span>${hideBtnHTML()}</h2><div class="row"><div><label>المخزن</label><select data-r="wid">${whOpts(R.wid, "كل المخازن")}</select></div><div><label>المجموعة</label><select data-r="grp">${groupOpts(R.grp, "كل المجموعات")}</select></div></div>${dsHTML(DS.stockVal())}${dsBar("stockVal")}</div>
       <div class="card"><h2>آخر التحويلات</h2>${tbl(["التاريخ", "الصنف", "الكمية", "من", "إلى", ""], tr)}</div>`;
     },
     prod(){
@@ -402,9 +435,9 @@ const FIREBASE_CONFIG = {
       <div class="card"><h2>حركة الخزينة</h2>${dsHTML({...ds, rows: ds.rows.slice(-60)})}${dsBar("cashLedger")}<p class="muted">يُعرض آخر 60 حركة، والتصدير يشمل الكل.</p></div>`;
     },
     rep(){
-      const sec = (n, t) => `<div class="card"><h2>${t}</h2>${dsHTML(DS[n]())}${dsBar(n)}</div>`;
-      return `<div class="card"><div class="row"><div><label>من تاريخ</label><input type="date" data-r="from" value="${R.from}"></div><div><label>إلى تاريخ</label><input type="date" data-r="to" value="${R.to}"></div><div><label>المخزن (للتقييم)</label><select data-r="wid">${whOpts(R.wid, "كل المخازن")}</select></div></div></div>` +
-        sec("daily", "الملخص اليومي") + sec("custDebts", "مديونيات العملاء (حتى اليوم)") + sec("suppDebts", "مستحقات الموردين (حتى اليوم)") + sec("salesAll", "كل فواتير المبيعات (ضريبية وغيرها)") + sec("purAll", "كل فواتير المشتريات (ضريبية وغيرها)") + sec("expAll", "المصاريف") + sec("trial", "ميزان المراجعة (عملاء وموردون)") + sec("stockVal", "تقييم المخزون") + sec("prodAll", "أوامر التصنيع وتكلفتها") + sec("profit", "ربحية المبيعات") + sec("salesTax", "فواتير المبيعات الضريبية فقط") + sec("purTax", "فواتير المشتريات الضريبية فقط");
+      const sec = (n, t, extra = "") => `<div class="card"><h2><span>${t}</span>${extra}</h2>${dsHTML(DS[n]())}${dsBar(n)}</div>`;
+      return `<div class="card"><div class="row"><div><label>من تاريخ</label><input type="date" data-r="from" value="${R.from}"></div><div><label>إلى تاريخ</label><input type="date" data-r="to" value="${R.to}"></div><div><label>المخزن (للتقييم)</label><select data-r="wid">${whOpts(R.wid, "كل المخازن")}</select></div><div><label>المجموعة (للتقييم)</label><select data-r="grp">${groupOpts(R.grp, "كل المجموعات")}</select></div></div></div>` +
+        sec("daily", "الملخص اليومي") + sec("custDebts", "مديونيات العملاء (حتى اليوم)") + sec("suppDebts", "مستحقات الموردين (حتى اليوم)") + sec("salesAll", "كل فواتير المبيعات (ضريبية وغيرها)") + sec("purAll", "كل فواتير المشتريات (ضريبية وغيرها)") + sec("expAll", "المصاريف") + sec("trial", "ميزان المراجعة (عملاء وموردون)") + sec("stockVal", "تقييم المخزون", hideBtnHTML()) + sec("prodAll", "أوامر التصنيع وتكلفتها") + sec("profit", "ربحية المبيعات") + sec("salesTax", "فواتير المبيعات الضريبية فقط") + sec("purTax", "فواتير المشتريات الضريبية فقط");
     },
     stmt(){
       const ds = DS.stmt();
@@ -432,12 +465,13 @@ const FIREBASE_CONFIG = {
   $("nav").addEventListener("click", e => { const b = e.target.closest("button[data-t]"); if (b) go(b.dataset.t); });
   $("main").addEventListener("input", e => {
     const t = e.target; if (t.tagName === "SELECT") return;
+    if (t.id === "iq") { IF.q = t.value; const el = $("itemsTbl"); if (el) { el.innerHTML = itemsTableHTML(); if (CU && CU.role !== "admin") el.querySelectorAll("[data-act]").forEach(x => { if (blocked(x.dataset.act)) x.style.display = "none"; }); } return; }
     if (t.dataset.r) { R[t.dataset.r] = t.value; render(); return; } if (t.dataset.s) { S[t.dataset.s] = t.value; render(); return; }
     const f = t.dataset.f, d = D[tab]; if (!f || !d) return;
     if (t.dataset.i !== undefined) d.lines[+t.dataset.i][f] = t.value; else d[f] = t.value; if (tab === "prod") updProd(); else upd(tab);
   });
   $("main").addEventListener("change", e => {
-    const t = e.target; if (t.tagName !== "SELECT") return; if (t.dataset.q) { Q[t.dataset.q] = t.value; if (t.dataset.q === "m") Q.pid = ""; render(); return; } if (t.dataset.bp) { BP = t.value; render(); return; } if (t.dataset.im) { IM.t = t.value; render(); return; } if (t.dataset.r) { R[t.dataset.r] = t.value; render(); return; } const f = t.dataset.f, d = D[tab]; if (!f || !d) return;
+    const t = e.target; if (t.tagName !== "SELECT") return; if (t.id === "igf") { IF.grp = t.value; render(); return; } if (t.dataset.q) { Q[t.dataset.q] = t.value; if (t.dataset.q === "m") Q.pid = ""; render(); return; } if (t.dataset.bp) { BP = t.value; render(); return; } if (t.dataset.im) { IM.t = t.value; render(); return; } if (t.dataset.r) { R[t.dataset.r] = t.value; render(); return; } const f = t.dataset.f, d = D[tab]; if (!f || !d) return;
     if (t.dataset.i !== undefined) { const l = d.lines[+t.dataset.i]; l.iid = t.value; if (t.value && !l.price) l.price = lastPrice(tab, t.value); } else d[f] = t.value;
     render();
   });
@@ -451,9 +485,21 @@ const FIREBASE_CONFIG = {
     else if (a === "save" || a === "savep") saveDoc(k, a === "savep");
     else if (a === "pdoc") { const d = byId(k === "sales" ? db.sales : db.purchases, id); if (d) printInvoice(k, d); }
     else if (a === "ddoc") { if (window.confirm("حذف هذه الفاتورة نهائياً؟")) { const arr = k === "sales" ? db.sales : db.purchases; const di = arr.findIndex(x => x.id === id); lg("حذف فاتورة " + (k === "sales" ? "بيع" : "مشتريات") + " #" + arr[di].no); arr.splice(di, 1); save(); render(); } }
+    else if (a === "x-toggle-prices") { hidePrices = !hidePrices; render(); }
+    else if (a === "x-iclear") { IF = {q: "", grp: ""}; render(); }
     else if (a === "nitem" || a === "eitem" || a === "nfin") {
-      const it = a === "eitem" ? byId(db.items, id) : null, v = await ask(it ? "تعديل صنف" : "صنف جديد", [{k: "name", label: "اسم الصنف", value: it ? it.name : ""}, {k: "unit", label: "الوحدة", options: unitOpts(), value: it ? it.unit : C.units[0]}, {k: "kind", label: "النوع", options: [["raw", "خامة / مستلزم (كرتون، سكوتش، إسنس…)"], ["fin", "منتج تام"]], value: it ? it.kind || "raw" : (a === "nfin" ? "fin" : "raw")}]);
-      if (!v) return; if (!v.name) return toast("اكتب اسم الصنف"); if (it) Object.assign(it, v); else { const ni = {id: uid(), name: v.name, unit: v.unit, kind: v.kind, bom: []}; db.items.push(ni); if (ni.kind === "fin") { BP = ni.id; save(); toast("أضف الآن خامات المنتج (الوصفة)"); return go("bom"); } } save(); render();
+      const it = a === "eitem" ? byId(db.items, id) : null, defKind = it ? it.kind || "raw" : (a === "nfin" ? "fin" : "raw");
+      const v = await ask(it ? "تعديل صنف" : "صنف جديد", [
+        {k: "code", label: "كود الصنف (اختياري — مقترح تسلسلي)", value: it ? (it.code || "") : nextItemCode()},
+        {k: "name", label: "اسم الصنف", value: it ? it.name : ""},
+        {k: "group", label: "المجموعة", options: groupFieldOpts(), value: it ? (it.group || "") : defaultGroupFor(defKind)},
+        {k: "unit", label: "الوحدة", options: unitOpts(), value: it ? it.unit : C.units[0]},
+        {k: "kind", label: "النوع", options: [["raw", "خامة / مستلزم (كرتون، سكوتش، إسنس…)"], ["fin", "منتج تام"]], value: defKind}
+      ]);
+      if (!v) return; if (!v.name) return toast("اكتب اسم الصنف");
+      if (v.code && db.items.some(x => x.id !== (it ? it.id : "") && String(x.code || "").trim() === v.code)) return toast("كود الصنف مستخدم لصنف آخر");
+      if (v.group) addGroup(v.group, true);
+      if (it) Object.assign(it, v); else { const ni = {id: uid(), code: v.code || "", name: v.name, group: v.group || "", unit: v.unit, kind: v.kind, bom: []}; db.items.push(ni); if (ni.kind === "fin") { BP = ni.id; save(); toast("أضف الآن خامات المنتج (الوصفة)"); return go("bom"); } } save(); render();
     }
     else if (a === "ditem") { const used = db.sales.concat(db.purchases).some(d => d.lines.some(l => l.iid === id)) || db.prod.some(p => p.pid === id || p.lines.some(l => l.iid === id)) || db.opens.some(o => o.iid === id) || db.transfers.some(t => t.iid === id) || db.items.some(i => (i.bom || []).some(b => b.iid === id)); if (used) return toast("الصنف مستخدم في فواتير، لا يمكن حذفه"); if (window.confirm("حذف الصنف؟")) { db.items = db.items.filter(x => x.id !== id); save(); render(); } }
     else if (a === "nparty" || a === "eparty") {
@@ -539,7 +585,7 @@ const FIREBASE_CONFIG = {
     return top + `<div class="card"><h2><span>مكونات: ${esc(p.name)} (لكل ${esc(p.unit)})</span><button class="btn main" data-act="addbom">+ مكوّن</button></h2>${tbl(["المكوّن", "الوحدة", "الكمية", "السعر", "التكلفة", ""], rows)}<div class="tot g"><span>تكلفة الوحدة التقديرية</span><span>${money(t)}</span></div><p class="muted">السعر اليدوي ثابت تحدده أنت. إن تركته فارغاً يُحسب من متوسط الشراء.</p></div>`;
   };
   let IM = {t: "items"}, CU = null;
-  const IMC = {items: "الاسم | الوحدة | النوع (خامة أو منتج) | المخزن | الكمية | سعر الوحدة | حد الطلب | تاريخ الإنتاج | تاريخ الانتهاء", supp: "الاسم | الهاتف | رصيد سابق | ملاحظات", cust: "الاسم | الهاتف | رصيد سابق | ملاحظات"};
+  const IMC = {items: "الكود | الاسم | المجموعة | الوحدة | النوع (خامة أو منتج) | المخزن | الكمية | سعر الوحدة | حد الطلب | تاريخ الإنتاج | تاريخ الانتهاء", supp: "الاسم | الهاتف | رصيد سابق | ملاحظات", cust: "الاسم | الهاتف | رصيد سابق | ملاحظات"};
   P.imp = () => `<div class="card"><h2>استيراد من Excel</h2><p class="muted">انسخ الخلايا من Excel (بدون العناوين أو معها) والصقها هنا، أو اختر ملف Excel (xlsx / xls) أو CSV. الأسماء الموجودة تُتجاهل. لا تستورد الرصيد الافتتاحي مرتين.</p>
     <div class="row"><div><label>ماذا تستورد؟</label><select data-im="t">${[["items", "أصناف (وأرصدتها الافتتاحية)"], ["supp", "موردون"], ["cust", "عملاء"]].map(o => `<option value="${o[0]}"${IM.t === o[0] ? " selected" : ""}>${o[1]}</option>`).join("")}</select></div></div>
     <p>الأعمدة بالترتيب: <b>${IMC[IM.t]}</b></p><textarea id="imtx" rows="8" style="width:100%" placeholder="الصق هنا"></textarea>
@@ -550,11 +596,15 @@ const FIREBASE_CONFIG = {
     const rows = tx.split(/\r?\n/).filter(l => l.trim()).map(l => l.split(l.includes("\t") ? "\t" : l.includes(";") ? ";" : ",").map(c => c.trim().replace(/^"|"$/g, "")));
     if ($("imh").checked) rows.shift(); let n = 0, o = 0;
     const dt = s => { s = String(s || "").trim().replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d)); const z = x => ("0" + x).slice(-2); let m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})$/); if (m) return m[1] + "-" + z(m[2]) + "-" + z(m[3]); m = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/); return m ? m[3] + "-" + z(m[2]) + "-" + z(m[1]) : ""; };
-    if (IM.t === "items") rows.forEach(r => { if (!r[0]) return; let it = db.items.find(x => x.name === r[0]);
-      if (!it) { it = {id: uid(), name: r[0], unit: r[1] || C.units[0], kind: /منتج|تام|fin/.test(r[2] || "") ? "fin" : "raw", bom: []}; db.items.push(it); n++; }
-      if (r[3] && nn(r[4]) > 0) { let w = db.whs.find(x => x.name === r[3]); if (!w) { w = {id: uid(), name: r[3]}; db.whs.push(w); } db.opens.push({id: uid(), date: today(), iid: it.id, wid: w.id, qty: nn(r[4]), price: nn(r[5])}); o++; }
-      if (nn(r[6]) > 0) it.minq = nn(r[6]);
-      { const pdt = dt(r[7]), ext = dt(r[8]), q = nn(r[4]); if (ext) { it.batches = it.batches || []; if (!it.batches.some(b => b.exp === ext && b.q === q && (b.pd || "") === pdt)) it.batches.push({q, pd: pdt, exp: ext, ref: "استيراد Excel"}); } } });
+    if (IM.t === "items") rows.forEach(r => {
+      const code = String(r[0] || "").trim(), name = String(r[1] || "").trim(), grp = String(r[2] || "").trim(), unit = String(r[3] || "").trim(), kindTx = String(r[4] || "").trim(), wName = String(r[5] || "").trim();
+      if (!name) return; if (grp) addGroup(grp, true);
+      let it = db.items.find(x => x.name === name || (code && String(x.code || "").trim() === code));
+      if (!it) { it = {id: uid(), code, name, group: grp, unit: unit || C.units[0], kind: /منتج|تام|fin/.test(kindTx) ? "fin" : "raw", bom: []}; db.items.push(it); n++; }
+      else { if (!it.code && code) it.code = code; if (!it.group && grp) it.group = grp; }
+      if (wName && nn(r[6]) > 0) { let w = db.whs.find(x => x.name === wName); if (!w) { w = {id: uid(), name: wName}; db.whs.push(w); } db.opens.push({id: uid(), date: today(), iid: it.id, wid: w.id, qty: nn(r[6]), price: nn(r[7])}); o++; }
+      if (nn(r[8]) > 0) it.minq = nn(r[8]);
+      { const pdt = dt(r[9]), ext = dt(r[10]), q = nn(r[6]); if (ext) { it.batches = it.batches || []; if (!it.batches.some(b => b.exp === ext && b.q === q && (b.pd || "") === pdt)) it.batches.push({q, pd: pdt, exp: ext, ref: "استيراد Excel"}); } } });
     else { const arr = IM.t === "supp" ? db.suppliers : db.customers; rows.forEach(r => { if (!r[0] || arr.some(x => x.name === r[0])) return; arr.push({id: uid(), name: r[0], phone: normPhone(r[1]), open: r2(nn(r[2])), note: r[3] || ""}); n++; }); }
     save(); render(); toast("تم استيراد " + n + " سجل" + (o ? " و" + o + " رصيد افتتاحي" : ""));
   }
@@ -578,8 +628,8 @@ const FIREBASE_CONFIG = {
   function demo(){
     const n = EMPTY(); n.set.company = db.set.company; n.set.currency = db.set.currency; n.set.cashOpen = 100000; n.set.lastBackup = Date.now();
     n.whs = [["w1", "مخزن الخامات الرئيسي"], ["w2", "مخزن قسم العصير"], ["w3", "مخزن المنتج التام"]].map(x => ({id: x[0], name: x[1]}));
-    n.items = [["r1", "مركز تفاح", "كيلو", "raw"], ["r2", "علبة فارغة", "عدد", "raw"], ["r3", "كرتونة", "عدد", "raw"], ["r4", "سكوتش", "رول", "raw"], ["r5", "إسنس تفاح", "لتر", "raw"], ["f1", "عصير تفاح (كرتونة 24)", "كرتونة", "fin"]]
-      .map(x => ({id: x[0], name: x[1], unit: x[2], kind: x[3], bom: x[0] === "f1" ? [{iid: "r1", qty: 3}, {iid: "r2", qty: 24}, {iid: "r3", qty: 1}, {iid: "r4", qty: .02}, {iid: "r5", qty: .05}] : []}));
+    n.items = [["r1", "101", "مركز تفاح", "مواد تصنيع / خامات", "كيلو", "raw"], ["r2", "102", "علبة فارغة", "مواد تغليف", "عدد", "raw"], ["r3", "103", "كرتونة", "كراتين", "عدد", "raw"], ["r4", "104", "سكوتش", "مواد تغليف", "رول", "raw"], ["r5", "105", "إسنس تفاح", "مواد تصنيع / خامات", "لتر", "raw"], ["f1", "106", "عصير تفاح (كرتونة 24)", "منتج تام", "كرتونة", "fin"]]
+      .map(x => ({id: x[0], code: x[1], name: x[2], group: x[3], unit: x[4], kind: x[5], bom: x[0] === "f1" ? [{iid: "r1", qty: 3}, {iid: "r2", qty: 24}, {iid: "r3", qty: 1}, {iid: "r4", qty: .02}, {iid: "r5", qty: .05}] : []}));
     n.customers = [["c0", "محلات الأمل", "01000000001", 4500], ["c1", "سوبر ماركت النور", "01000000002", 0]].map(x => ({id: x[0], name: x[1], phone: x[2], open: x[3]}));
     n.suppliers = [["s0", "مورد خامات", "01100000001", 8000], ["s1", "مورد تعبئة", "01100000002", 0]].map(x => ({id: x[0], name: x[1], phone: x[2], open: x[3]}));
     const day = k => new Date(Date.now() - k * 864e5 - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
@@ -648,10 +698,34 @@ const FIREBASE_CONFIG = {
   let expiring = () => { const out = []; db.items.forEach(it => { if (it.kind === "fin" && +it.life > 0 && stock(it.id) > 0) db.prod.filter(p => p.pid === it.id).slice(-3).forEach(p => { const x = addD(p.date, +it.life), dl = Math.round((Date.parse(x) - Date.parse(today())) / 864e5); if (dl <= (+db.set.warnDays || 30)) out.push([it.name, p.no, x, dl]); }); }); return out; };
   P.alerts = () => `<div class="card"><h2>حدود الطلب والصلاحية</h2><p class="muted">اكتب حد الطلب لكل صنف (تحذير عند الاقتراب منه) ومدة الصلاحية بالأيام للمنتجات التامة.</p>${tbl(["الصنف", "الرصيد", "حد الطلب", "الصلاحية (يوم)", "الحالة"], db.items.map(i => [esc(i.name), num(stock(i.id)) + " " + esc(i.unit), `<input class="xl" data-id="${i.id}" data-k="minq" type="number" value="${i.minq || ""}" style="width:90px">`, i.kind === "fin" ? `<input class="xl" data-id="${i.id}" data-k="life" type="number" value="${i.life || ""}" style="width:80px">` : "—", ["", "🟠 قارب حد الطلب", "🔴 اشترِ الآن"][lim(i)]]))}</div>
     <div class="card"><h2>قاربت الصلاحية</h2>${tbl(["المنتج", "أمر تصنيع", "تاريخ الانتهاء", "الأيام المتبقية"], expiring().map(x => [esc(x[0]), x[1], x[2], x[3] < 0 ? `<b style="color:#c0392b">انتهت منذ ${-x[3]}</b>` : x[3]]))}</div>`;
-  P.inv = () => { const w = IW || (db.whs[0] || {}).id; IW = w;
-    return `<div class="card"><h2>الجرد</h2><label>المخزن</label><select id="iw">${db.whs.map(x => `<option value="${x.id}" ${x.id === w ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
-    ${tbl(["الصنف", "الدفتري", "الفعلي", "الفرق", "قيمة الفرق"], db.items.filter(i => invOk(i, w)).map(i => [esc(i.name), num(mv(i.id, w)), `<input class="cnt" data-id="${i.id}" type="number" step="any" style="width:90px">`, `<span id="df${i.id}"></span>`, `<span id="dv${i.id}"></span>`]))}
-    <div class="acts"><button class="btn main" data-act="x-cnt">اعتماد الجرد وتسجيل الفروق</button></div><p class="muted">اترك الخانة فارغة للأصناف اللي ما جردتهاش. العجز والزيادة تتسجل كتسوية وقيدها تلقائي.</p></div>`; };
+  const invItems = (w, grp) => db.items.filter(i => invOk(i, w) && matchGroup(i, grp));
+  const updInvTotals = () => {
+    let A = 0, D = 0, S = 0, sh = 0, ov = 0, hasAny = false;
+    document.querySelectorAll(".cnt").forEach(i => { if (i.value === "") return; hasAny = true; const d = r2(+i.value - mv(i.dataset.id, IW)), v = d * (ic(i.dataset.id).avg || 0); A += +i.value; D += d; S += v; v < 0 ? sh -= v : ov += v; });
+    const ta = $("ta"), td = $("td"), tv = $("tv");
+    if (ta) ta.innerHTML = hasAny ? "<b>" + num(r2(A)) + "</b>" : "";
+    if (td) td.innerHTML = hasAny ? "<b>" + num(r2(D)) + "</b>" : "";
+    if (tv) tv.innerHTML = hasAny ? "<b>" + (S > 0 ? "+" : "") + money(S) + (S > 0 ? " زيادة" : S < 0 ? " عجز" : "") + "</b><br><small>عجز " + money(sh) + " / زيادة " + money(ov) + "</small>" : "";
+  };
+  P.inv = () => {
+    const w = IW || (db.whs[0] || {}).id; IW = w; const k = whKind(w), items = invItems(w, IG), bk = r2(items.reduce((a, i) => a + mv(i.id, w), 0));
+    const hd = hidePrices ? ["الكود", "الصنف", "المجموعة", "الوحدة", "الدفتري", "الفعلي", "الفرق"] : ["الكود", "الصنف", "المجموعة", "الوحدة", "الدفتري", "الفعلي", "الفرق", "قيمة الفرق"];
+    const rows = items.map(i => {
+      const val = CNT[w + "|" + i.id] ?? "", has = val !== "", d = has ? r2(+val - mv(i.id, w)) : null;
+      const base = [esc(i.code || "—"), esc(i.name), esc(i.group || "—"), esc(i.unit || ""), num(mv(i.id, w)), `<input class="cnt" data-id="${i.id}" type="number" step="any" value="${esc(val)}" style="width:90px">`, `<span id="df${i.id}">${d === null ? "" : num(d)}</span>`];
+      if (!hidePrices) base.push(`<span id="dv${i.id}">${d === null ? "" : money(d * ic(i.id).avg)}</span>`);
+      return base;
+    });
+    let sumA = 0, sumD = 0, sumS = 0, sh = 0, ov = 0, hasAny = false;
+    items.forEach(i => { const val = CNT[w + "|" + i.id]; if (val === undefined || val === "") return; hasAny = true; const d = r2(+val - mv(i.id, w)), v = d * (ic(i.id).avg || 0); sumA += +val; sumD += d; sumS += v; v < 0 ? sh -= v : ov += v; });
+    const ft = `<tfoot><tr><td colspan="4"><b>الإجمالي</b></td><td id="tb"><b>${num(bk)}</b></td><td id="ta">${hasAny ? "<b>" + num(r2(sumA)) + "</b>" : ""}</td><td id="td">${hasAny ? "<b>" + num(r2(sumD)) + "</b>" : ""}</td>${hidePrices ? "" : `<td id="tv">${hasAny ? "<b>" + (sumS > 0 ? "+" : "") + money(sumS) + (sumS > 0 ? " زيادة" : sumS < 0 ? " عجز" : "") + "</b><br><small>عجز " + money(sh) + " / زيادة " + money(ov) + "</small>" : ""}</td>`}</tr></tfoot>`;
+    return `<div class="card"><h2><span>الجرد</span>${hideBtnHTML()}</h2>
+      <div class="row"><div><label>المخزن</label><select id="iw">${db.whs.map(x => `<option value="${x.id}" ${x.id === w ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></div>
+      <div><label>نوع الأصناف في هذا المخزن</label><select id="ik">${[["all", "الكل"], ["fin", "منتجات تامة فقط"], ["raw", "خامات فقط"]].map(o => `<option value="${o[0]}" ${o[0] === k ? "selected" : ""}>${o[1]}</option>`).join("")}</select></div>
+      <div><label>المجموعة</label><select id="ig">${groupOpts(IG, "كل المجموعات")}</select></div></div>
+      ${tbl(hd, rows).replace("</tbody>", "</tbody>" + ft)}
+      <div class="acts"><button class="btn" data-act="x-prt">🖨️ طباعة كشف الجرد</button> <button class="btn main" data-act="x-cnt">اعتماد الجرد وتسجيل الفروق</button></div><p class="muted">اترك الخانة فارغة للأصناف اللي ما جردتهاش. العجز والزيادة تتسجل كتسوية وقيدها تلقائي.</p></div>`;
+  };
   const bannerHome = () => { const l = db.items.filter(i => lim(i)), x = []; return (l.length || x.length) ? `<div class="card warn"><b>⚠️ تنبيهات:</b> ${l.map(i => lim(i) === 2 ? "🔴 اشترِ " + esc(i.name) : "🟠 " + esc(i.name) + " قارب حد الطلب").join(" • ")} ${x.map(y => "⏳ " + esc(y[0]) + (y[3] < 0 ? " انتهت" : " بعد " + y[3] + " يوم")).join(" • ")}</div>` : ""; };
   if (P.home) { const h0 = P.home; P.home = (...a) => bannerHome() + h0(...a); }
   TABS.splice(TABS.findIndex(t => t[0] === "whs") + 1, 0, ["alerts", "حدود الطلب والصلاحية"], ["inv", "الجرد"], ["acct", "القيود والميزانية"]);
@@ -661,9 +735,9 @@ const FIREBASE_CONFIG = {
     else if (a === "x-cnt-old") { let n = 0; document.querySelectorAll(".cnt").forEach(i => { if (i.value === "") return; const d = r2(+i.value - mv(i.dataset.id, IW)); if (d) { db.opens.push({id: uid(), date: today(), iid: i.dataset.id, wid: IW, qty: d, price: ic(i.dataset.id).avg || 0, adj: true}); n++; } });
       if (n) { lg("جرد: " + n + " صنف"); save(); toast("تم تسجيل " + n + " فرق ✓"); render(); } else toast("لا توجد فروق"); } });
   $("main").addEventListener("change", e => { const t = e.target;
-    if (t.id === "xd") { AD = t.value || today(); render(); } else if (t.id === "iw") { IW = t.value; render(); }
+    if (t.id === "xd") { AD = t.value || today(); render(); } else if (t.id === "iw") { IW = t.value; render(); } else if (t.id === "ig") { IG = t.value; render(); }
     else if (t.classList.contains("xl")) { const it = byId(db.items, t.dataset.id); it[t.dataset.k] = +t.value || 0; save(); render(); } });
-  $("main").addEventListener("input", e => { const t = e.target; if (!t.classList.contains("cnt")) return; const d = t.value === "" ? null : r2(+t.value - mv(t.dataset.id, IW)); $("df" + t.dataset.id).textContent = d === null ? "" : d; $("dv" + t.dataset.id).textContent = d === null ? "" : money(d * ic(t.dataset.id).avg); });
+  $("main").addEventListener("input", e => { const t = e.target; if (!t.classList.contains("cnt")) return; CNT[IW + "|" + t.dataset.id] = t.value; const d = t.value === "" ? null : r2(+t.value - mv(t.dataset.id, IW)); const df = $("df" + t.dataset.id), dv = $("dv" + t.dataset.id); if (df) df.textContent = d === null ? "" : num(d); if (dv) dv.textContent = d === null ? "" : money(d * ic(t.dataset.id).avg); updInvTotals(); });
   /* ===== شجرة حسابات قابلة للتعديل + قيود يدوية + دفعات الصلاحية ===== */
   const accName = k => ((db.accounts || []).find(a => a.id === String(k)) || {}).name || ACC[k] || k;
   const allCodes = () => { const s = new Set(Object.keys(ACC).map(Number)); (db.accounts || []).forEach(a => s.add(+a.id)); return [...s].sort((a, b) => a - b); };
@@ -705,35 +779,43 @@ const FIREBASE_CONFIG = {
   const SIG = {sales: ["البائع", "مدير المبيعات", "المستلم"], pur: ["مسؤول المشتريات", "مدير المشتريات", "أمين المخزن"], stores: ["أمين المخزن", "مدير المخازن", "لجنة الجرد"], prod: ["عامل المخزن", "مسئول التصنيع", "مدير الإنتاج"], acc: ["المحاسب", "المدير المالي", "يعتمد المدير العام"]};
   const sigKind = h => /فاتورة بيع|مردود مبيعات/.test(h) ? "sales" : /فاتورة مشتريات|مردود مشتريات|أمر توريد/.test(h) ? "pur" : /كشف جرد/.test(h) ? "stores" : ({sales: "sales", pur: "pur", items: "stores", bom: "stores", whs: "stores", imp: "stores", inv: "stores", alerts: "stores", prod: "prod"})[tab] || "acc";
   const sigBlock = h => `<div style="display:flex;gap:18px;margin-top:46px;page-break-inside:avoid">${SIG[sigKind(h)].map(s => `<div style="flex:1;text-align:center;border-top:1px solid #000;padding-top:6px;font-size:13px"><b>${s}</b><br><br><span style="font-size:11px">الاسم: ................ &nbsp; التوقيع: ................ &nbsp; التاريخ: ........</span></div>`).join("")}</div>`;
-  const _pi = P.inv; P.inv = () => _pi().replace('<div class="acts"><button class="btn main" data-act="x-cnt">', '<div class="acts"><button class="btn" data-act="x-prt">🖨️ طباعة كشف الجرد</button> <button class="btn main" data-act="x-cnt">');
   $("main").addEventListener("click", e => { if (!e.target.closest('[data-act="x-prt"]')) return; const w = byId(db.whs, IW) || {};
-    const rows = [...document.querySelectorAll(".cnt")].map(i => { const it = byId(db.items, i.dataset.id), bk = mv(it.id, IW), has = i.value !== "", d = has ? r2(+i.value - bk) : 0; return [esc(it.name), esc(it.unit || ""), num(bk), has ? num(+i.value) : "........", has ? num(d) : "لم تُجرد", has ? money(d * ic(it.id).avg) : ""]; });
-    printHTML(head("كشف جرد — مخزن: " + (w.name || "") + " — بتاريخ " + today()) + tbl(["الصنف", "الوحدة", "الدفتري", "الفعلي", "الفرق", "قيمة الفرق"], rows.concat([["<b>الإجمالي</b>", "", "", "", "", "<b>صافي: " + money(r2([...document.querySelectorAll(".cnt")].reduce((a, i) => i.value === "" ? a : a + (+i.value - mv(i.dataset.id, IW)) * (ic(i.dataset.id).avg || 0), 0))) + "</b>"]]))); });
+    const ttl = "كشف جرد — مخزن: " + (w.name || "") + (IG ? " — المجموعة: " + grpLabel(IG) : "") + " — بتاريخ " + today();
+    const hd = hidePrices ? ["الكود", "الصنف", "المجموعة", "الوحدة", "الدفتري", "الفعلي", "الفرق"] : ["الكود", "الصنف", "المجموعة", "الوحدة", "الدفتري", "الفعلي", "الفرق", "قيمة الفرق"];
+    const inputs = [...document.querySelectorAll(".cnt")];
+    const rows = inputs.map(i => { const it = byId(db.items, i.dataset.id), bk = mv(it.id, IW), has = i.value !== "", d = has ? r2(+i.value - bk) : 0;
+      const base = [esc(it.code || ""), esc(it.name), esc(it.group || ""), esc(it.unit || ""), num(bk), has ? num(+i.value) : "........", has ? num(d) : "لم تُجرد"];
+      if (!hidePrices) base.push(has ? money(d * ic(it.id).avg) : ""); return base; });
+    const totRow = hidePrices ? ["<b>الإجمالي</b>", "", "", "", num(r2(inputs.reduce((a, i) => a + mv(i.dataset.id, IW), 0))), "", ""] :
+      ["<b>الإجمالي</b>", "", "", "", num(r2(inputs.reduce((a, i) => a + mv(i.dataset.id, IW), 0))), "", "", "<b>صافي: " + money(r2(inputs.reduce((a, i) => i.value === "" ? a : a + (+i.value - mv(i.dataset.id, IW)) * (ic(i.dataset.id).avg || 0), 0))) + "</b>"];
+    printHTML(head(ttl) + tbl(hd, rows.concat([totRow]))); });
   /* ===== أرشيف الجرد ===== */
   let SV = null;
   const stDet = s => { const sm = f => s.lines.filter(f).reduce((a, l) => a + l.val, 0);
-    return tbl(["الصنف", "الوحدة", "الرصيد قبل الجرد", "الفعلي", "الفرق", "قيمة الفرق"], s.lines.map(l => [esc(l.name), esc(l.unit), num(l.book), num(l.actual), l.diff > 0 ? "+" + num(l.diff) : num(l.diff), money(l.val)]).concat([["<b>الإجمالي</b>", "", "", "", "عجز: " + money(-sm(l => l.val < 0)) + " / زيادة: " + money(sm(l => l.val > 0)), "<b>" + money(sm(() => true)) + "</b>"]])); };
+    const hd = hidePrices ? ["الكود", "الصنف", "المجموعة", "الوحدة", "الرصيد قبل الجرد", "الفعلي", "الفرق"] : ["الكود", "الصنف", "المجموعة", "الوحدة", "الرصيد قبل الجرد", "الفعلي", "الفرق", "قيمة الفرق"];
+    const rows = s.lines.map(l => { const it = byId(db.items, l.iid) || {};
+      const base = [esc(l.code !== undefined ? l.code : (it.code || "")), esc(l.name), esc(l.group !== undefined ? l.group : (it.group || "")), esc(l.unit), num(l.book), num(l.actual), l.diff > 0 ? "+" + num(l.diff) : num(l.diff)];
+      if (!hidePrices) base.push(money(l.val)); return base; });
+    const totRow = hidePrices ? ["<b>الإجمالي</b>", "", "", "", "", "", ""] : ["<b>الإجمالي</b>", "", "", "", "", "", "عجز: " + money(-sm(l => l.val < 0)) + " / زيادة: " + money(sm(l => l.val > 0)), "<b>" + money(sm(() => true)) + "</b>"];
+    return tbl(hd, rows.concat([totRow])); };
   const _pi2 = P.inv;
   P.inv = () => { const sts = (db.stocktakes || []).slice().sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : (b._t || 0) - (a._t || 0)), s = SV && sts.find(x => x.id === SV);
-    if (s) return `<div class="card"><h2>${esc(s.title)} — ${esc(s.wname)}</h2><p class="muted">بتاريخ ${esc(s.date)} — اعتمده: ${esc(s.by || "")}</p>${stDet(s)}<div class="acts"><button class="btn main" data-act="x-spr" data-id="${s.id}">🖨️ طباعة</button> <button class="btn" data-act="x-sv" data-id="">رجوع للأرشيف</button></div></div>`;
-    return _pi2() + `<div class="card"><h2>أرشيف الجرود</h2>${tbl(["الجرد", "التاريخ", "المخزن", "الأصناف", "العجز", "الزيادة", ""], sts.map(x => [esc(x.title), x.date, esc(x.wname), x.lines.length, money(-x.lines.filter(l => l.val < 0).reduce((a, l) => a + l.val, 0)), money(x.lines.filter(l => l.val > 0).reduce((a, l) => a + l.val, 0)), B("x-sv", x.id, "عرض") + (CU.role === "admin" ? " " + B("x-dsv", x.id, "حذف", "d") : "")]))}</div>`; };
+    if (s) return `<div class="card"><h2><span>${esc(s.title)} — ${esc(s.wname)}${s.group ? " — " + esc(grpLabel(s.group)) : ""}</span>${hideBtnHTML()}</h2><p class="muted">بتاريخ ${esc(s.date)} — اعتمده: ${esc(s.by || "")}</p>${stDet(s)}<div class="acts"><button class="btn main" data-act="x-spr" data-id="${s.id}">🖨️ طباعة</button> <button class="btn" data-act="x-sv" data-id="">رجوع للأرشيف</button></div></div>`;
+    const ah = hidePrices ? ["الجرد", "التاريخ", "المخزن", "الأصناف", ""] : ["الجرد", "التاريخ", "المخزن", "الأصناف", "العجز", "الزيادة", ""];
+    const ar = sts.map(x => { const b = [esc(x.title), x.date, esc(x.wname) + (x.group ? " (" + esc(grpLabel(x.group)) + ")" : ""), x.lines.length];
+      if (!hidePrices) b.push(money(-x.lines.filter(l => l.val < 0).reduce((a, l) => a + l.val, 0)), money(x.lines.filter(l => l.val > 0).reduce((a, l) => a + l.val, 0)));
+      b.push(B("x-sv", x.id, "عرض") + (CU.role === "admin" ? " " + B("x-dsv", x.id, "حذف", "d") : "")); return b; });
+    return _pi2() + `<div class="card"><h2><span>أرشيف الجرود</span>${hideBtnHTML()}</h2>${tbl(ah, ar)}</div>`; };
   $("main").addEventListener("click", e => { const b = e.target.closest("[data-act]"); if (!b) return; const a = b.dataset.act, id = b.dataset.id;
     if (a === "x-sv") { SV = id || null; render(); window.scrollTo(0, 0); }
     else if (a === "x-dsv") { if (CU.role === "admin" && window.confirm("حذف الجرد من الأرشيف؟ (التسوية والقيد المسجلين لن يتأثروا)")) { db.stocktakes = db.stocktakes.filter(x => x.id !== id); save(); render(); } }
-    else if (a === "x-spr") { const s = db.stocktakes.find(x => x.id === id); if (s) printHTML(head("كشف جرد — " + s.title + " — مخزن: " + s.wname + " — بتاريخ " + s.date) + stDet(s)); }
+    else if (a === "x-spr") { const s = db.stocktakes.find(x => x.id === id); if (s) printHTML(head("كشف جرد — " + s.title + " — مخزن: " + s.wname + (s.group ? " — المجموعة: " + grpLabel(s.group) : "") + " — بتاريخ " + s.date) + stDet(s)); }
     else if (a === "x-cnt") { const w = byId(db.whs, IW) || {}, lines = []; let n = 0;
       document.querySelectorAll(".cnt").forEach(i => { if (i.value === "") return; const it = byId(db.items, i.dataset.id), bk = mv(it.id, IW), ac = +i.value, d = r2(ac - bk), av = ic(it.id).avg || 0;
-        lines.push({iid: it.id, name: it.name, unit: it.unit || "", book: bk, actual: ac, diff: d, val: r2(d * av)}); if (d) { db.opens.push({id: uid(), date: today(), iid: it.id, wid: IW, qty: d, price: av, adj: true}); n++; } });
+        lines.push({iid: it.id, code: it.code || "", group: it.group || "", name: it.name, unit: it.unit || "", book: bk, actual: ac, diff: d, val: r2(d * av)}); if (d) { db.opens.push({id: uid(), date: today(), iid: it.id, wid: IW, qty: d, price: av, adj: true}); n++; } delete CNT[IW + "|" + it.id]; });
       if (!lines.length) return toast("اكتب كمية فعلية لصنف واحد على الأقل");
-      const dt = today(), p = dt.split("-"); (db.stocktakes = db.stocktakes || []).push({id: uid(), date: dt, wid: IW, wname: w.name || "", title: "جرد شهر " + (+p[1]) + " / " + p[0], by: CU.name || CU.user || "", lines});
+      const dt = today(), p = dt.split("-"); (db.stocktakes = db.stocktakes || []).push({id: uid(), date: dt, wid: IW, wname: w.name || "", group: IG || "", title: "جرد شهر " + (+p[1]) + " / " + p[0] + (IG ? " — " + grpLabel(IG) : ""), by: CU.name || CU.user || "", lines});
       lg("اعتماد جرد: " + lines.length + " صنف، " + n + " فرق"); save(); toast("تم اعتماد الجرد وحفظه في الأرشيف ✓"); render(); } });
-  /* ===== إجمالي جدول الجرد ===== */
-  const _pi3 = P.inv;
-  P.inv = () => { const r = _pi3(); if (SV) return r; const w = IW, bk = r2(db.items.filter(i => invOk(i, w)).reduce((a, i) => a + mv(i.id, w), 0));
-    return r.replace("</tbody>", `</tbody><tfoot><tr><td><b>الإجمالي</b></td><td id="tb"><b>${num(bk)}</b></td><td id="ta"></td><td id="td"></td><td id="tv"></td></tr></tfoot>`); };
-  $("main").addEventListener("input", e => { if (!e.target.classList.contains("cnt")) return; let A = 0, D = 0, S = 0, sh = 0, ov = 0;
-    document.querySelectorAll(".cnt").forEach(i => { if (i.value === "") return; const d = r2(+i.value - mv(i.dataset.id, IW)), v = d * (ic(i.dataset.id).avg || 0); A += +i.value; D += d; S += v; v < 0 ? sh -= v : ov += v; });
-    $("ta").innerHTML = "<b>" + num(r2(A)) + "</b>"; $("td").innerHTML = "<b>" + num(r2(D)) + "</b>"; $("tv").innerHTML = "<b>" + (S > 0 ? "+" : "") + money(S) + (S > 0 ? " زيادة" : S < 0 ? " عجز" : "") + "</b><br><small>عجز " + money(sh) + " / زيادة " + money(ov) + "</small>"; });
   /* ===== المردودات ===== */
   const RD = {s: null, p: null}, newRD = () => ({date: today(), pid: "", wid: "", tax: 14, note: "", lines: [{iid: "", qty: "", price: ""}]});
   const retPrice = (t, iid, pid) => { let x = 0; (t === "s" ? db.sales : db.purchases).forEach(d => { if (!pid || d.pid === pid) d.lines.forEach(l => { if (l.iid === iid) x = l.price; }); }); return x; };
@@ -776,13 +858,13 @@ const FIREBASE_CONFIG = {
   /* ===== وحدات مرنة + زر الخزينة + فلتر الجرد + تقرير التصنيع ===== */
   const allUnits = () => [...new Set([...C.units, "شيكارة", "طن", "متر", ...(db.set.units || [])])];
   const _ask0 = ask;
-  ask = async function(t, f, ok){ f = sideFields(f); const p0 = _ask0(t, f, ok); injectUnitBtn(); syncSide(); const v = await p0; if (v && v.side !== undefined) { const a0 = Math.abs(+v.open || 0); v.open = v.side === "neg" ? -a0 : a0; delete v.side; } if (v && v.unit === "__new") { const n = await _ask0("وحدة قياس جديدة", [{k: "u", label: "اسم الوحدة (مثال: شيكارة، طن، متر)"}]); const u = n && (n.u || "").trim();
-      if (u) { db.set.units = db.set.units || []; if (!allUnits().includes(u)) db.set.units.push(u); save(); v.unit = u; } else v.unit = allUnits()[0]; } return v; };
+  ask = async function(t, f, ok){ f = sideFields(f); const p0 = _ask0(t, f, ok); injectUnitBtn(); injectGroupBtn(); syncSide(); const v = await p0; if (v && v.side !== undefined) { const a0 = Math.abs(+v.open || 0); v.open = v.side === "neg" ? -a0 : a0; delete v.side; } if (v && v.unit === "__new") { const n = await _ask0("وحدة قياس جديدة", [{k: "u", label: "اسم الوحدة (مثال: شيكارة، طن، متر)"}]); const u = n && (n.u || "").trim();
+      if (u) { db.set.units = db.set.units || []; if (!allUnits().includes(u)) db.set.units.push(u); save(); v.unit = u; } else v.unit = allUnits()[0]; }
+      if (v && v.group === "__new") { const n = await _ask0("مجموعة أصناف جديدة", [{k: "g", label: "اسم المجموعة (مثال: كراتين، مواد تغليف، استيكرات)"}]); const g = n && (n.g || "").trim();
+      if (g) { addGroup(g); v.group = g; } else v.group = allGroups()[0]; } return v; };
   unitOpts = () => allUnits().map(u => [u, u]).concat([["__new", "➕ وحدة جديدة…"]]);
   const whKind = w => { const x = byId(db.whs, w) || {}; if (x.kind) return x.kind; if (/منتج|تام/.test(x.name || "")) return "fin"; if (/خام|مستلزم/.test(x.name || "")) return "raw"; return "all"; };
   const invOk = (i, w) => { const k = whKind(w); return k === "all" ? (mv(i.id, w) || i.kind) : i.kind === k; };
-  const _pi5 = P.inv; P.inv = () => { const r = _pi5(); if (SV) return r; const k = whKind(IW);
-    return r.replace(/(<select id="iw">[\s\S]*?<\/select>)/, `$1<label>نوع الأصناف في هذا المخزن</label><select id="ik">${[["all", "الكل"], ["fin", "منتجات تامة فقط"], ["raw", "خامات فقط"]].map(o => `<option value="${o[0]}" ${o[0] === k ? "selected" : ""}>${o[1]}</option>`).join("")}</select>`); };
   $("main").addEventListener("change", e => { const t = e.target; if (t.id === "ik") { const w = byId(db.whs, IW); if (w) { w.kind = t.value; save(); render(); } } else if (t.classList.contains("px")) { PX[t.dataset.k] = t.value || (t.dataset.k === "wh" ? "" : today()); render(); } });
   const PX = {from: today(), to: today(), wh: ""};
   const prodDay = () => db.prod.filter(p => p.date >= PX.from && p.date <= PX.to && (!PX.wh || p.wid === PX.wh));
@@ -802,6 +884,10 @@ const FIREBASE_CONFIG = {
   const injectUnitBtn = () => { const sel = $("dlg").querySelector('select[name="unit"]'); if (!sel) return; const b = document.createElement("button"); b.type = "button"; b.className = "btn main"; b.textContent = "＋ وحدة جديدة"; b.style.margin = "6px 0";
     b.onclick = () => { const u = (window.prompt("اسم الوحدة الجديدة (مثال: كرتونة، بكرة، علبة)") || "").trim(); if (!u) return; db.set.units = db.set.units || []; if (!allUnits().includes(u)) db.set.units.push(u); save();
       if (![...sel.options].some(o => o.value === u)) sel.add(new Option(u, u), sel.options[sel.options.length - 1]); sel.value = u; };
+    sel.insertAdjacentElement("afterend", b); };
+  const injectGroupBtn = () => { const sel = $("dlg").querySelector('select[name="group"]'); if (!sel) return; const b = document.createElement("button"); b.type = "button"; b.className = "btn main"; b.textContent = "＋ مجموعة جديدة"; b.style.margin = "6px 0";
+    b.onclick = () => { const g = (window.prompt("اسم المجموعة الجديدة (مثال: كراتين، مواد تغليف، استيكرات)") || "").trim(); if (!g) return; addGroup(g);
+      if (![...sel.options].some(o => o.value === g)) sel.add(new Option(g, g), sel.options[sel.options.length - 1]); sel.value = g; };
     sel.insertAdjacentElement("afterend", b); };
   const _a2 = P.acct; P.acct = () => { let r = _a2(); if (["tb", "is", "bs"].includes(AV)) r = r.replace('<div class="acts">', '<div class="acts"><button class="btn" data-act="x-fsprint">🖨️ طباعة ' + {tb: "ميزان المراجعة", is: "قائمة الدخل", bs: "الميزانية"}[AV] + '</button> ');
     if (AV === "je") r = r.replace(/<label>حتى تاريخ <input type="date" id="xd" value="[^"]*"><\/label>/, `<label>من تاريخ <input type="date" id="xf" value="${AF}"></label> <label>إلى تاريخ <input type="date" id="xd" value="${AD}"></label> <button class="btn" data-act="x-all">عرض الكل</button> <button class="btn" data-act="x-jprint">🖨️ طباعة القيود</button>`); return r; };
@@ -936,8 +1022,8 @@ const FIREBASE_CONFIG = {
     else if (a === "x-dso") { const o = byId(db.supplyorders, b.dataset.id); if (o && window.confirm("حذف أمر التوريد؟")) { db.supplyorders = db.supplyorders.filter(x => x.id !== o.id); save(); render(); } } });
   /* ===== نموذج Excel جاهز للاستيراد ===== */
   $("main").addEventListener("click", e => { if (!e.target.closest('[data-act="x-tpl"]')) return; const t = IM.t, hd = IMC[t].split(" | "), wn = (db.whs[0] || {}).name || "المخزن الرئيسي", d0 = today();
-    const ex = {items: [["عصير تفاح 1 لتر", "كرتونة", "منتج", wn, 100, 25, 20, d0, addD(d0, 180)], ["علبة فارغة", "قطعة", "خامة", wn, 500, 2, 100, "", ""]], supp: [["شركة المثال للتوريدات", "01000000000", 0, "ملاحظة اختيارية"]], cust: [["محل المثال", "01000000000", 0, "ملاحظة اختيارية"]]}[t];
-    const tips = {items: ["النوع: اكتب «خامة» أو «منتج».", "المخزن: اسم مخزن موجود في البرنامج (لو الكمية صفر اتركه فارغاً).", "الكمية وسعر الوحدة: رصيد افتتاحي للصنف في المخزن.", "حد الطلب (اختياري): يظهر التنبيه عند اقتراب الرصيد منه.", "تاريخ الإنتاج والانتهاء (اختياري): بصيغة 2026-12-31 أو 31/12/2026."], supp: ["رصيد سابق: رقم موجب = مستحق للمورد علينا، رقم سالب = المورد مدين لنا."], cust: ["رصيد سابق: رقم موجب = العميل مدين لنا، رقم سالب = للعميل رصيد دائن عندنا."]}[t].concat(["اكتب بياناتك في الورقة الأولى «البيانات» تحت العناوين، ولا تغيّر ترتيب الأعمدة.", "الأسماء الموجودة في البرنامج تُتجاهل عند الاستيراد.", "ورقة «مثال» للاطلاع فقط ولا تُستورد."]);
+    const ex = {items: [["101", "عصير تفاح 1 لتر", "منتج تام", "كرتونة", "منتج", wn, 100, 25, 20, d0, addD(d0, 180)], ["102", "كرتونة فارغة", "كراتين", "قطعة", "خامة", wn, 500, 2, 100, "", ""], ["103", "علبة فارغة", "مواد تغليف", "قطعة", "خامة", wn, 500, 2, 100, "", ""]], supp: [["شركة المثال للتوريدات", "01000000000", 0, "ملاحظة اختيارية"]], cust: [["محل المثال", "01000000000", 0, "ملاحظة اختيارية"]]}[t];
+    const tips = {items: ["الكود: كود الصنف (اختياري، مثل 101، 102).", "المجموعة: مثل (كراتين، مواد تغليف، مواد تصنيع / خامات، منتج تام، مستلزمات أخرى). أي مجموعة جديدة تُحفظ تلقائياً.", "النوع: اكتب «خامة» أو «منتج».", "المخزن: اسم مخزن موجود في البرنامج (لو الكمية صفر اتركه فارغاً).", "الكمية وسعر الوحدة: رصيد افتتاحي للصنف في المخزن.", "حد الطلب (اختياري): يظهر التنبيه عند اقتراب الرصيد منه.", "تاريخ الإنتاج والانتهاء (اختياري): بصيغة 2026-12-31 أو 31/12/2026."], supp: ["رصيد سابق: رقم موجب = مستحق للمورد علينا، رقم سالب = المورد مدين لنا."], cust: ["رصيد سابق: رقم موجب = العميل مدين لنا، رقم سالب = للعميل رصيد دائن عندنا."]}[t].concat(["اكتب بياناتك في الورقة الأولى «البيانات» تحت العناوين، ولا تغيّر ترتيب الأعمدة.", "الأسماء الموجودة في البرنامج تُتجاهل عند الاستيراد.", "ورقة «مثال» للاطلاع فقط ولا تُستورد."]);
     const nm = {items: "أصناف", supp: "موردين", cust: "عملاء"}[t];
     if (typeof XLSX !== "undefined") { try { const wb = XLSX.utils.book_new(); wb.Workbook = {Views: [{RTL: true}]};
       [["البيانات", [hd]], ["مثال", [hd].concat(ex)], ["تعليمات", tips.map(x => [x])]].forEach(s => { const ws = XLSX.utils.aoa_to_sheet(s[1]); ws["!cols"] = hd.map(() => ({wch: 22})); XLSX.utils.book_append_sheet(wb, ws, s[0]); });
