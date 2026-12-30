@@ -93,7 +93,7 @@ const CONFIG = {
   currency: "ج.م",
   vat: 14,                      // نسبة الضريبة المضافة الثابتة
   units: ["كيلو", "جرام", "لتر", "كرتونة", "علبة", "رول", "قطعة", "عدد"],   // وحدات البيع والشراء
-  groups: ["كراتين", "مواد تغليف", "مواد تصنيع / خامات", "منتج تام", "مستلزمات أخرى"],   // المجموعات الافتراضية للأصناف
+  groups: ["مواد خام", "كراتين", "مواد تغليف", "مواد تصنيع / خامات", "منتج تام", "مستلزمات أخرى"],   // المجموعات الافتراضية للأصناف
   expenseTypes: ["إيجار", "كهرباء", "نقل", "عمالة", "صيانة", "أخرى"],
   defaultTheme: "auto"                      // "auto" أو "light" أو "dark"
 };
@@ -117,7 +117,7 @@ const FIREBASE_CONFIG = {
   const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const byId = (a, id) => a.find(x => x.id === id);
-  const EMPTY = () => ({log: [], users: [], items: [], whs: [], transfers: [], prod: [], opens: [], customers: [], suppliers: [], sales: [], purchases: [], payments: [], expenses: [], set: {company: C.company, currency: C.currency, cashOpen: 0, nextSale: 1, nextPur: 1, nextProd: 1, defWh: "", defFin: "", defRaw: "", lastBackup: 0, groups: []}});
+  const EMPTY = () => ({log: [], users: [], items: [], whs: [], transfers: [], prod: [], opens: [], customers: [], suppliers: [], sales: [], purchases: [], payments: [], expenses: [], set: {company: C.company, currency: C.currency, cashOpen: 0, nextSale: 1, nextPur: 1, nextProd: 1, defWh: "", defFin: "", defRaw: "", lastBackup: 0, groups: ["مواد خام"], wipePin: ""}});
   let db = EMPTY(), idb = null, tt = null;
   const toast = m => { const t = $("toast"); t.textContent = m; t.hidden = false; clearTimeout(tt); tt = setTimeout(() => t.hidden = true, 2400); };
 
@@ -163,7 +163,7 @@ const FIREBASE_CONFIG = {
     waits.push(new Promise(res => unsubs.push(fs.doc("meta/settings").onSnapshot(d => { if (d.exists) { db.set = Object.assign(EMPTY().set, d.data()); shadow.set = JSON.stringify(db.set); } res(); if (!d.metadata.hasPendingWrites) sched(); }, () => res()))));
     waits.push(new Promise(res => unsubs.push(fs.collection("users").onSnapshot(q => { db.users = q.docs.map(d => Object.assign({id: d.id}, d.data())); const me = db.users.find(x => x.id === CU.id); if (me) CU = Object.assign({id: CU.id}, me);
       if (CU.role === "admin") q.docs.forEach(d => { const x = d.data(); if (!x.perms && x.role !== "admin") fs.doc("users/" + d.id).update({perms: TPL[x.role] || {}}).catch(() => {}); }); res(); sched(); }, () => res()))));
-    await Promise.all(waits); hidePrices = isWhOnlyUser(CU); startMsgs(); tab = "home"; render();
+    await Promise.all(waits); if (CU.role === "admin" && ensureDefaultGroups(true)) save(); hidePrices = isWhOnlyUser(CU); startMsgs(); tab = "home"; render();
   }
   auth.onAuthStateChanged(u => { unsubs.splice(0).forEach(f => f()); if (u) start(u); else { CU = null; db = EMPTY(); render(); } });
   window.addEventListener("beforeunload", e => { if (saveT) { e.preventDefault(); e.returnValue = ""; } });
@@ -209,15 +209,21 @@ const FIREBASE_CONFIG = {
 
   /* ---------- الجداول (للعرض والتصدير والطباعة) ---------- */
   let R = {from: today().slice(0, 8) + "01", to: today(), wid: "", grp: ""}, S = {kind: "c", id: "", from: "", to: ""}, tab = "home", BP = "", Q = {m: "pur", tax: "all", pid: ""};
-  let hidePrices = false, IF = {q: "", grp: ""}, IG = "";
+  let hidePrices = false, IF = {q: "", grp: ""}, IG = "", BG = "";
   const CNT = {};
   const allGroups = () => [...new Set([...C.groups, ...(db.set.groups || []), ...db.items.map(i => (i.group || "").trim()).filter(Boolean)])];
+  const ensureDefaultGroups = skipSave => { db.set.groups = Array.isArray(db.set.groups) ? db.set.groups : []; let ch = false; if (!db.set.groups.includes("مواد خام")) { db.set.groups.unshift("مواد خام"); ch = true; } if (ch && !skipSave) save(); return ch; };
   const addGroup = (g, skipSave) => { g = String(g || "").trim(); if (!g) return ""; db.set.groups = db.set.groups || []; if (!allGroups().includes(g)) { db.set.groups.push(g); if (!skipSave) save(); } return g; };
   const matchGroup = (it, g) => !g || (g === "__none" ? !(it.group || "").trim() : (it.group || "").trim() === g);
   const groupOpts = (sel, ph) => { const hasNone = db.items.some(i => !(i.group || "").trim());
     return `<option value="">${ph || "كل المجموعات"}</option>` + allGroups().map(g => `<option value="${esc(g)}"${g === sel ? " selected" : ""}>${esc(g)}</option>`).join("") + (hasNone ? `<option value="__none"${sel === "__none" ? " selected" : ""}>بدون مجموعة</option>` : ""); };
+  const rawGroups = () => allGroups().filter(g => g !== "منتج تام" || db.items.some(i => i.kind !== "fin" && (i.group || "").trim() === g));
+  const rawGroupOpts = (sel, ph) => { const hasNone = db.items.some(i => i.kind !== "fin" && !(i.group || "").trim());
+    return `<option value="">${ph || "الكل"}</option>` + rawGroups().map(g => `<option value="${esc(g)}"${g === sel ? " selected" : ""}>${esc(g)}</option>`).join("") + (hasNone ? `<option value="__none"${sel === "__none" ? " selected" : ""}>بدون مجموعة</option>` : ""); };
+  const rawGroupFieldOpts = () => [["", "الكل"]].concat(rawGroups().map(g => [g, g]), db.items.some(i => i.kind !== "fin" && !(i.group || "").trim()) ? [["__none", "بدون مجموعة"]] : []);
+  const rawItemsByGroup = g => db.items.filter(i => i.kind !== "fin" && matchGroup(i, g));
   const groupFieldOpts = () => [["", "— بدون مجموعة —"]].concat(allGroups().map(g => [g, g]), [["__new", "➕ مجموعة جديدة…"]]);
-  const defaultGroupFor = kind => kind === "fin" ? "منتج تام" : "مواد تصنيع / خامات";
+  const defaultGroupFor = kind => kind === "fin" ? "منتج تام" : "مواد خام";
   const nextItemCode = () => { let mx = 100; db.items.forEach(it => { const m = String(it.code || "").trim().match(/^\d+$/); if (m) { const n = +m[0]; if (n > mx && n < 10000000) mx = n; } }); return String(mx + 1); };
   const grpLabel = g => g === "__none" ? "بدون مجموعة" : g;
   const hideBtnHTML = () => `<button type="button" class="btn${hidePrices ? " main" : ""}" data-act="x-toggle-prices">${hidePrices ? "👁️ إظهار الأسعار والفلوس" : "🙈 إخفاء الأسعار والفلوس"}</button>`;
@@ -288,7 +294,7 @@ const FIREBASE_CONFIG = {
     const raw = r2(lines.reduce((a, l) => a + l.qty * l.price, 0)), ex = r2(+d.extra || 0), cost = r2(raw + ex); return {p, q, lines, raw, ex, cost, unit: q ? r2(cost / q) : 0}; }
   function pv(){ const d = D.prod, x = d && plan(d); if (!x) return `<p class="muted">اختر المنتج لعرض الخامات والتكلفة.</p>`;
     if (!x.lines.length) return `<p class="neg">لا توجد وصفة لهذا المنتج. من تبويب «التركيبات» أضف مكونات المنتج.</p>`;
-    return tbl(["الخامة", "المطلوب", "المتاح بالمخزن", "متوسط السعر", "التكلفة"], x.lines.map(l => { const it = byId(db.items, l.iid) || {}, av = stock(l.iid, d.wid || ""); return [esc(it.name || "—"), num(l.qty) + " " + esc(it.unit || ""), `<span class="${av < l.qty ? "neg" : ""}">${num(av)}</span>`, money(l.price), money(l.qty * l.price)]; })) +
+    return tbl(["الخامة", "المجموعة", "المطلوب", "المتاح بالمخزن", "متوسط السعر", "التكلفة"], x.lines.map(l => { const it = byId(db.items, l.iid) || {}, av = stock(l.iid, d.wid || ""); return [esc(it.name || "—"), esc(it.group || "—"), num(l.qty) + " " + esc(it.unit || ""), `<span class="${av < l.qty ? "neg" : ""}">${num(av)}</span>`, money(l.price), money(l.qty * l.price)]; })) +
       `<div class="tot"><span>تكلفة الخامات</span><span>${money(x.raw)}</span></div><div class="tot"><span>مصاريف إضافية</span><span>${money(x.ex)}</span></div><div class="tot g"><span>إجمالي التكلفة</span><span>${money(x.cost)}</span></div><div class="tot g"><span>تكلفة الوحدة</span><span>${money(x.unit)}</span></div>`; }
   const updProd = () => { const e = $("pv"); if (e) e.innerHTML = pv(); };
   function saveProd(){
@@ -313,7 +319,7 @@ const FIREBASE_CONFIG = {
   function ask(title, fields, ok = "حفظ"){
     return new Promise(res => {
       const d = $("dlg"); d.returnValue = "";
-      d.innerHTML = `<form method="dialog"><h3>${esc(title)}</h3>` + fields.map(f => `<label>${esc(f.label)}</label>` + (f.options ? `<select name="${f.k}">${f.options.map(o => `<option value="${esc(o[0])}"${String(o[0]) === String(f.value) ? " selected" : ""}>${esc(o[1])}</option>`).join("")}</select>` : `<input name="${f.k}" type="${f.type || "text"}" value="${esc(f.value ?? "")}"${f.type === "number" ? ' step="any" inputmode="decimal"' : ""}>`)).join("") + `<div class="row"><button class="btn main" value="ok">${ok}</button><button class="btn" value="x" formnovalidate>إلغاء</button></div></form>`;
+      d.innerHTML = `<form method="dialog"><h3>${esc(title)}</h3>` + fields.map(f => `<label>${esc(f.label)}</label>` + (f.options ? `<select name="${f.k}">${f.options.map(o => `<option value="${esc(o[0])}"${String(o[0]) === String(f.value) ? " selected" : ""}>${esc(o[1])}</option>`).join("")}</select>` : `<input name="${f.k}" type="${f.type || "text"}" value="${esc(f.value ?? "")}"${f.type === "number" ? ' step="any" inputmode="decimal"' : ""}${f.inputmode ? ` inputmode="${esc(f.inputmode)}"` : ""}${f.maxlength ? ` maxlength="${f.maxlength}"` : ""}${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ""}${f.autocomplete ? ` autocomplete="${esc(f.autocomplete)}"` : ""}>`)).join("") + `<div class="row"><button class="btn main" value="ok">${ok}</button><button class="btn" value="x" formnovalidate>إلغاء</button></div></form>`;
       d.onclose = () => { if (d.returnValue === "ok") { const o = {}; fields.forEach(f => o[f.k] = d.querySelector(`[name="${f.k}"]`).value.trim()); res(o); } else res(null); };
       d.showModal();
     });
@@ -345,7 +351,7 @@ const FIREBASE_CONFIG = {
 
   /* ---------- الصفحات ---------- */
   const D = {sales: null, pur: null};
-  const newDraft = m => ({pid: "", date: today(), type: "cash", paid: 0, tax: "", wht: "", note: "", wid: (m === "sales" ? db.set.defFin : db.set.defWh) || "", lines: [{iid: "", qty: "", price: ""}]});
+  const newDraft = m => ({pid: "", date: today(), type: "cash", paid: 0, tax: "", wht: "", note: "", wid: (m === "sales" ? db.set.defFin : db.set.defWh) || "", lines: [{iid: "", grp: "", qty: "", price: ""}]});
   const nameOpts = (arr, sel, ph) => `<option value="">${ph}</option>` + arr.map(x => `<option value="${esc(x.id)}"${x.id === sel ? " selected" : ""}>${esc(x.name)}</option>`).join("");
 
   function invoiceForm(m){
@@ -356,8 +362,8 @@ const FIREBASE_CONFIG = {
       <div><label>التاريخ</label><input type="date" data-f="date" value="${esc(d.date)}"></div>
       <div><label>نوع الدفع</label><select data-f="type">${[["cash", "كاش"], ["credit", "آجل"], ["part", "جزئي"]].map(o => `<option value="${o[0]}"${d.type === o[0] ? " selected" : ""}>${o[1]}</option>`).join("")}</select></div>
       <div><label>المخزن</label><select data-f="wid">${whOpts(d.wid)}</select></div><div><label>الضريبة المضافة</label><select data-f="tax"><option value="">بدون ضريبة</option><option value="${C.vat}"${+d.tax === C.vat ? " selected" : ""}>${C.vat}%</option></select></div><div><label>خصم أرباح تجارية وصناعية % (اكتب أي نسبة)</label><input type="number" step="any" inputmode="decimal" data-f="wht" value="${esc(d.wht)}"></div><div><label>ملاحظات على الفاتورة</label><input type="text" data-f="note" value="${esc(d.note)}"></div>${d.type === "part" ? `<div><label>المدفوع</label><input type="number" step="any" inputmode="decimal" data-f="paid" value="${esc(d.paid || "")}"></div>` : ""}</div>
-      ${(() => { const pp = byId(isS ? db.customers : db.suppliers, d.pid); return pp && pp.note ? `<div class="card warn" style="margin:8px 0"><b>📝 ملاحظة على ${esc(pp.name)}:</b> ${esc(pp.note)}</div>` : ""; })()}<div class="tw" style="margin-top:10px"><table><thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th>${isS ? "" : "<th>تاريخ الإنتاج</th><th>تاريخ الانتهاء</th>"}<th>المبلغ</th><th></th></tr></thead><tbody>
-      ${d.lines.map((l, i) => `<tr><td><select data-f="iid" data-i="${i}">${`<option value="">— اختر —</option>` + db.items.filter(it => isS ? it.kind === "fin" : it.kind !== "fin").map(it => `<option value="${esc(it.id)}"${it.id === l.iid ? " selected" : ""}>${esc(it.name)} (${esc(it.unit)})</option>`).join("")}</select></td>
+      ${(() => { const pp = byId(isS ? db.customers : db.suppliers, d.pid); return pp && pp.note ? `<div class="card warn" style="margin:8px 0"><b>📝 ملاحظة على ${esc(pp.name)}:</b> ${esc(pp.note)}</div>` : ""; })()}<div class="tw" style="margin-top:10px"><table><thead><tr>${isS ? "" : "<th>المجموعة</th>"}<th>الصنف</th><th>الكمية</th><th>السعر</th>${isS ? "" : "<th>تاريخ الإنتاج</th><th>تاريخ الانتهاء</th>"}<th>المبلغ</th><th></th></tr></thead><tbody>
+      ${d.lines.map((l, i) => `<tr>${isS ? "" : `<td><select data-f="grp" data-i="${i}" style="min-width:120px">${rawGroupOpts(l.grp || "", "الكل")}</select></td>`}<td><select data-f="iid" data-i="${i}">${`<option value="">— اختر —</option>` + (isS ? db.items.filter(it => it.kind === "fin") : rawItemsByGroup(l.grp || "")).map(it => `<option value="${esc(it.id)}"${it.id === l.iid ? " selected" : ""}>${esc(it.name)} (${esc(it.unit)})</option>`).join("")}</select></td>
       <td><input type="number" step="any" inputmode="decimal" data-f="qty" data-i="${i}" value="${esc(l.qty)}"></td><td><input type="number" step="any" inputmode="decimal" data-f="price" data-i="${i}" value="${esc(l.price)}"></td>${isS ? "" : `<td><input type="date" data-f="pd" data-i="${i}" value="${esc(l.pd || "")}" style="min-width:130px"></td><td><input type="date" data-f="exp" data-i="${i}" value="${esc(l.exp || "")}" style="min-width:130px"></td>`}
       <td id="a${i}">${money((+l.qty || 0) * (+l.price || 0))}</td><td>${d.lines.length > 1 ? B("rmline", i, "✕", "d") : ""}</td></tr>`).join("")}</tbody></table></div>
       <div class="acts"><button class="btn" data-act="addline">+ سطر</button></div>
@@ -444,10 +450,11 @@ const FIREBASE_CONFIG = {
       return `<div class="card"><h2><span>${esc(ds.title)}</span><button class="btn" data-act="stmtback">رجوع</button></h2><div class="row"><div><label>من تاريخ</label><input type="date" data-s="from" value="${S.from}"></div><div><label>إلى تاريخ</label><input type="date" data-s="to" value="${S.to}"></div></div>${dsHTML(ds)}${dsBar("stmt")}</div>`;
     },
     bak(){
+      const hasPin = !!db.set.wipePin;
       return `<div class="card"><h2>النسخ الاحتياطي</h2><p class="muted">بياناتك محفوظة داخل متصفح هذا الجهاز فقط. خذ نسخة احتياطية يومياً واحفظها على فلاشة أو حساب جوجل درايف.</p>
       <div class="acts"><button class="btn main" data-act="backup">⬇️ تحميل نسخة احتياطية</button><button class="btn" data-act="restore">⬆️ استرجاع من نسخة</button></div></div>
-      <div class="card"><h2>الإعدادات</h2><div class="acts"><button class="btn" data-act="settings">🏢 بيانات الشركة</button><button class="btn" data-act="logo">🖼️ رفع الشعار</button><button class="btn" data-act="rmlogo">حذف الشعار</button></div></div>
-      <div class="card"><h2>بيانات تجريبية</h2><p class="muted">لتجربة البرنامج أو أخذ لقطات شاشة. تحميلها يستبدل بياناتك الحالية.</p><div class="acts"><button class="btn" data-act="demo">تحميل بيانات تجريبية</button><button class="btn" data-act="wipe" style="color:var(--bad)">مسح كل البيانات</button></div></div>`;
+      <div class="card"><h2>الإعدادات</h2><div class="acts"><button class="btn" data-act="settings">🏢 بيانات الشركة</button><button class="btn" data-act="logo">🖼️ رفع الشعار</button><button class="btn" data-act="rmlogo">حذف الشعار</button><button class="btn" data-act="setwipepin">🔒 ${hasPin ? "تغيير الرقم السري للحذف (PIN)" : "تعيين الرقم السري للحذف (PIN)"}</button></div></div>
+      <div class="card"><h2>بيانات تجريبية</h2><p class="muted">لتجربة البرنامج أو أخذ لقطات شاشة. تحميلها يستبدل بياناتك الحالية. ${hasPin ? "هذه الأزرار محمية بالرقم السري (PIN)." : "عند أول استخدام سيُطلب من المدير تعيين رقم سري (4–6 أرقام) لحماية البيانات."}</p><div class="acts"><button class="btn" data-act="demo">تحميل بيانات تجريبية</button><button class="btn" data-act="wipe" style="color:var(--bad)">مسح كل البيانات</button></div></div>`;
     }
   };
   const TABS = [["home", "الرئيسية"], ["sales", "المبيعات"], ["pur", "المشتريات"], ["cust", "العملاء"], ["supp", "الموردون"], ["items", "الأصناف"], ["bom", "التركيبات"], ["prod", "التصنيع"], ["whs", "المخازن"], ["cash", "الخزينة والمصاريف"], ["inq", "استعلام الفواتير"], ["rep", "التقارير"], ["imp", "استيراد Excel"], ["users", "المستخدمون"], ["log", "سجل النشاط"], ["bak", "النسخ الاحتياطي"]];
@@ -471,8 +478,13 @@ const FIREBASE_CONFIG = {
     if (t.dataset.i !== undefined) d.lines[+t.dataset.i][f] = t.value; else d[f] = t.value; if (tab === "prod") updProd(); else upd(tab);
   });
   $("main").addEventListener("change", e => {
-    const t = e.target; if (t.tagName !== "SELECT") return; if (t.id === "igf") { IF.grp = t.value; render(); return; } if (t.dataset.q) { Q[t.dataset.q] = t.value; if (t.dataset.q === "m") Q.pid = ""; render(); return; } if (t.dataset.bp) { BP = t.value; render(); return; } if (t.dataset.im) { IM.t = t.value; render(); return; } if (t.dataset.r) { R[t.dataset.r] = t.value; render(); return; } const f = t.dataset.f, d = D[tab]; if (!f || !d) return;
-    if (t.dataset.i !== undefined) { const l = d.lines[+t.dataset.i]; l.iid = t.value; if (t.value && !l.price) l.price = lastPrice(tab, t.value); } else d[f] = t.value;
+    const t = e.target; if (t.tagName !== "SELECT") return; if (t.id === "igf") { IF.grp = t.value; render(); return; } if (t.id === "bomGrp") { BG = t.value; render(); return; } if (t.dataset.q) { Q[t.dataset.q] = t.value; if (t.dataset.q === "m") Q.pid = ""; render(); return; } if (t.dataset.bp) { BP = t.value; render(); return; } if (t.dataset.im) { IM.t = t.value; render(); return; } if (t.dataset.r) { R[t.dataset.r] = t.value; render(); return; } const f = t.dataset.f, d = D[tab]; if (!f || !d) return;
+    if (t.dataset.i !== undefined) {
+      const l = d.lines[+t.dataset.i];
+      if (f === "grp") { l.grp = t.value; const cur = l.iid ? byId(db.items, l.iid) : null; if (cur && !matchGroup(cur, l.grp)) { l.iid = ""; l.price = ""; } }
+      else if (f === "iid") { l.iid = t.value; if (t.value && !l.price) l.price = lastPrice(tab, t.value); }
+      else l[f] = t.value;
+    } else d[f] = t.value;
     render();
   });
   $("main").addEventListener("click", async e => {
@@ -480,7 +492,7 @@ const FIREBASE_CONFIG = {
     if (b.dataset.t) return go(b.dataset.t);
     const a = b.dataset.act, id = b.dataset.id, k = b.dataset.k, m = tab;
     if (["ddoc", "ditem", "dparty", "dexp", "dwh", "dtr", "dprod", "rmbom"].includes(a) && db.users.length && (!CU || CU.role !== "admin")) return toast("الحذف للمدير فقط");
-    if (a === "addline") { D[m].lines.push({iid: "", qty: "", price: ""}); render(); }
+    if (a === "addline") { D[m].lines.push({iid: "", grp: "", qty: "", price: ""}); render(); }
     else if (a === "rmline") { D[m].lines.splice(+id, 1); render(); }
     else if (a === "save" || a === "savep") saveDoc(k, a === "savep");
     else if (a === "pdoc") { const d = byId(k === "sales" ? db.sales : db.purchases, id); if (d) printInvoice(k, d); }
@@ -536,7 +548,9 @@ const FIREBASE_CONFIG = {
     else if (a === "dtr") { if (window.confirm("حذف التحويل؟")) { db.transfers = db.transfers.filter(x => x.id !== id); save(); render(); } }
     else if (a === "bom") { BP = id; go("bom"); } else if (a === "bomback") go("items");
     else if (a === "addbom" || a === "ebom") { const p = byId(db.items, BP), x = a === "ebom" ? p.bom[+id] : null;
-      const v = await ask(x ? "تعديل مكوّن" : "إضافة مكوّن (لكل وحدة منتج)", [{k: "iid", label: "المكوّن", options: db.items.filter(i => i.kind !== "fin").map(i => [i.id, i.name + " (" + i.unit + ")"]), value: x ? x.iid : ""}, {k: "qty", label: "الكمية", type: "number", value: x ? x.qty : ""}, {k: "price", label: "سعر الوحدة (اتركه فارغاً لاستخدام متوسط الشراء)", type: "number", value: x && x.price ? x.price : ""}]);
+      const initGrp = x ? "" : (BG || "");
+      const opts = rawItemsByGroup(initGrp).map(i => [i.id, i.name + " (" + i.unit + ")"]);
+      const v = await ask(x ? "تعديل مكوّن" : "إضافة مكوّن (لكل وحدة منتج)", [{k: "grp", label: "المجموعة (فلتر)", options: rawGroupFieldOpts(), value: initGrp}, {k: "iid", label: "المكوّن", options: [["", "— اختر المكوّن —"]].concat(opts), value: x ? x.iid : ""}, {k: "qty", label: "الكمية", type: "number", value: x ? x.qty : ""}, {k: "price", label: "سعر الوحدة (اتركه فارغاً لاستخدام متوسط الشراء)", type: "number", value: x && x.price ? x.price : ""}]);
       if (!v) return; const q = +v.qty; if (!v.iid || !(q > 0)) return toast("أكمل البيانات"); const nx = {iid: v.iid, qty: q, price: +v.price > 0 ? +v.price : 0}; p.bom = p.bom || []; if (x) p.bom[+id] = nx; else p.bom.push(nx); save(); render(); }
     else if (a === "rmbom") { byId(db.items, BP).bom.splice(+id, 1); save(); render(); }
     else if (a === "saveprod") saveProd();
@@ -557,8 +571,29 @@ const FIREBASE_CONFIG = {
     else if (a === "settings") { const v = await ask("بيانات الشركة", [{k: "company", label: "اسم الشركة", value: db.set.company}, {k: "cr", label: "السجل التجاري", value: db.set.cr}, {k: "taxid", label: "رقم البطاقة الضريبية", value: db.set.taxid}, {k: "phone", label: "الهاتف", value: db.set.phone}, {k: "addr", label: "العنوان", value: db.set.addr}, {k: "currency", label: "العملة", value: db.set.currency}]); if (v) { db.set.company = v.company || db.set.company; db.set.currency = v.currency || db.set.currency; ["cr", "taxid", "phone", "addr"].forEach(k => db.set[k] = v[k] || ""); save(); render(); } }
     else if (a === "logo") $("logoF").click();
     else if (a === "rmlogo") { delete db.set.logo; save(); render(); }
-    else if (a === "demo") { if (window.confirm("سيتم استبدال بياناتك الحالية بالبيانات التجريبية. متابعة؟")) { demo(); save(); go("home"); toast("تم تحميل البيانات التجريبية"); } }
-    else if (a === "wipe") { if (window.confirm("مسح كل البيانات نهائياً؟") && window.confirm("متأكد؟ لا يمكن التراجع (إلا بنسخة احتياطية).")) { adopt(null); D.sales = D.pur = null; save(); go("home"); } }
+    else if (a === "setwipepin") { await setWipePinFlow(); }
+    else if (a === "demo") {
+      if (!(await requireWipePin("تحميل بيانات تجريبية"))) return;
+      if (window.confirm("سيتم استبدال بياناتك الحالية بالبيانات التجريبية. متابعة؟")) {
+        const keepPin = db.set.wipePin, keepGroups = db.set.groups;
+        demo();
+        if (keepPin) db.set.wipePin = keepPin;
+        if (Array.isArray(keepGroups) && keepGroups.length) db.set.groups = [...new Set(["مواد خام", ...keepGroups])];
+        else ensureDefaultGroups(true);
+        lg("تحميل بيانات تجريبية"); save(); go("home"); toast("تم تحميل البيانات التجريبية");
+      }
+    }
+    else if (a === "wipe") {
+      if (!(await requireWipePin("مسح كل البيانات"))) return;
+      if (window.confirm("مسح كل البيانات نهائياً؟") && window.confirm("متأكد؟ لا يمكن التراجع (إلا بنسخة احتياطية).")) {
+        const keepPin = db.set.wipePin, keepGroups = db.set.groups;
+        adopt(null);
+        if (keepPin) db.set.wipePin = keepPin;
+        if (Array.isArray(keepGroups) && keepGroups.length) db.set.groups = [...new Set(["مواد خام", ...keepGroups])];
+        else ensureDefaultGroups(true);
+        D.sales = D.pur = D.prod = null; lg("مسح كل البيانات"); save(); go("home"); toast("تم مسح كل البيانات");
+      }
+    }
   });
   $("file").addEventListener("change", e => {
     const f = e.target.files[0]; if (!f) return; const r = new FileReader();
@@ -578,11 +613,11 @@ const FIREBASE_CONFIG = {
   /* ---------- التركيبات / الاستيراد / المستخدمون ---------- */
   P.bom = function(){
     const fin = db.items.filter(i => i.kind === "fin"); if (!fin.some(i => i.id === BP)) BP = fin.length ? fin[0].id : "";
-    const p = byId(db.items, BP), top = `<div class="card"><h2><span>التركيبات (مكونات كل منتج)</span><button class="btn main" data-act="nfin">+ منتج تام جديد</button></h2>` + (p ? `<div class="row"><div><label>المنتج</label><select data-bp="1">${fin.map(i => `<option value="${esc(i.id)}"${i.id === BP ? " selected" : ""}>${esc(i.name)}</option>`).join("")}</select></div></div>` : `<p class="muted">لا توجد منتجات تامة بعد. اضغط «+ منتج تام جديد» ثم أضف مكوناته.</p>`) + `</div>`;
+    const p = byId(db.items, BP), top = `<div class="card"><h2><span>التركيبات (مكونات كل منتج)</span><button class="btn main" data-act="nfin">+ منتج تام جديد</button></h2>` + (p ? `<div class="row"><div><label>المنتج</label><select data-bp="1">${fin.map(i => `<option value="${esc(i.id)}"${i.id === BP ? " selected" : ""}>${esc(i.name)}</option>`).join("")}</select></div><div><label>فلتر مجموعة الخامات (عند إضافة مكوّن)</label><select id="bomGrp">${rawGroupOpts(BG, "الكل")}</select></div></div>` : `<p class="muted">لا توجد منتجات تامة بعد. اضغط «+ منتج تام جديد» ثم أضف مكوناته.</p>`) + `</div>`;
     if (!p) return top; const b = p.bom || [];
-    const rows = b.map((x, i) => { const it = byId(db.items, x.iid) || {}; return [esc(it.name || "—"), esc(it.unit || ""), num(x.qty), money(bp(x)) + (x.price > 0 ? " (يدوي)" : " (متوسط الشراء)"), money(x.qty * bp(x)), B("ebom", i, "تعديل") + B("rmbom", i, "حذف", "d")]; });
+    const rows = b.map((x, i) => { const it = byId(db.items, x.iid) || {}; return [esc(it.name || "—"), esc(it.group || "—"), esc(it.unit || ""), num(x.qty), money(bp(x)) + (x.price > 0 ? " (يدوي)" : " (متوسط الشراء)"), money(x.qty * bp(x)), B("ebom", i, "تعديل") + B("rmbom", i, "حذف", "d")]; });
     const t = r2(b.reduce((a, x) => a + x.qty * bp(x), 0));
-    return top + `<div class="card"><h2><span>مكونات: ${esc(p.name)} (لكل ${esc(p.unit)})</span><button class="btn main" data-act="addbom">+ مكوّن</button></h2>${tbl(["المكوّن", "الوحدة", "الكمية", "السعر", "التكلفة", ""], rows)}<div class="tot g"><span>تكلفة الوحدة التقديرية</span><span>${money(t)}</span></div><p class="muted">السعر اليدوي ثابت تحدده أنت. إن تركته فارغاً يُحسب من متوسط الشراء.</p></div>`;
+    return top + `<div class="card"><h2><span>مكونات: ${esc(p.name)} (لكل ${esc(p.unit)})</span><button class="btn main" data-act="addbom">+ مكوّن</button></h2>${BG ? `<p class="muted" style="margin-bottom:6px">عند الضغط على «+ مكوّن» ستظهر خامات مجموعة <b>${esc(grpLabel(BG))}</b> فقط (${rawItemsByGroup(BG).length} صنف).</p>` : ""}${tbl(["المكوّن", "المجموعة", "الوحدة", "الكمية", "السعر", "التكلفة", ""], rows)}<div class="tot g"><span>تكلفة الوحدة التقديرية</span><span>${money(t)}</span></div><p class="muted">السعر اليدوي ثابت تحدده أنت. إن تركته فارغاً يُحسب من متوسط الشراء.</p></div>`;
   };
   let IM = {t: "items"}, CU = null;
   const IMC = {items: "الكود | الاسم | المجموعة | الوحدة | النوع (خامة أو منتج) | المخزن | الكمية | سعر الوحدة | حد الطلب | تاريخ الإنتاج | تاريخ الانتهاء", supp: "الاسم | الهاتف | رصيد سابق | ملاحظات", cust: "الاسم | الهاتف | رصيد سابق | ملاحظات"};
@@ -613,6 +648,52 @@ const FIREBASE_CONFIG = {
   const ROLES = {admin: ["مدير (كل الصلاحيات)", null], wh: ["المخازن والأصناف", ["items", "bom", "whs", "imp"]], prod: ["التصنيع", ["prod", "bom"]], sales: ["المبيعات", ["sales", "cust", "inq"]], pur: ["المشتريات", ["pur", "supp", "inq"]], rep: ["التقارير فقط", ["home", "inq", "rep"]], acc: ["الحسابات والخزينة", ["home", "cash", "cust", "supp", "inq", "rep"]]};
   let okTab = t => !db.users.length || !!(CU && ROLES[CU.role] && (ROLES[CU.role][1] === null || ROLES[CU.role][1].includes(t)));
   function hp(p, salt){ const t = salt + "|" + p; let a = 5381, b = 52711; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = (a * 33 ^ c) >>> 0; b = (b * 31 + c) >>> 0; } return a.toString(36) + b.toString(36) + t.length; }
+  const normDigits = s => String(s == null ? "" : s).trim().replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
+  const hashPin = pin => { const s = uid(); return "h:" + s + ":" + hp(pin, s); };
+  const verifyPin = input => {
+    const stored = String(db.set.wipePin || ""), p = normDigits(input);
+    if (!stored || !p) return false;
+    if (stored.startsWith("h:")) { const parts = stored.split(":"); return parts.length === 3 && hp(p, parts[1]) === parts[2]; }
+    return p === normDigits(stored);
+  };
+  async function setWipePinFlow(){
+    if (!CU || CU.role !== "admin") { toast("تغيير الرقم السري للمدير فقط"); return false; }
+    if (db.set.wipePin) {
+      const c = await ask("تغيير الرقم السري للحذف (PIN)", [
+        {k: "oldPin", label: "الرقم السري الحالي", type: "password", inputmode: "numeric", maxlength: 6, autocomplete: "off"},
+        {k: "newPin", label: "الرقم السري الجديد (4 إلى 6 أرقام)", type: "password", inputmode: "numeric", maxlength: 6, autocomplete: "off"},
+        {k: "confirmPin", label: "تأكيد الرقم السري الجديد", type: "password", inputmode: "numeric", maxlength: 6, autocomplete: "off"}
+      ], "حفظ");
+      if (!c) return false;
+      if (!verifyPin(c.oldPin)) { toast("❌ الرقم السري غير صحيح"); return false; }
+      const np = normDigits(c.newPin), cp = normDigits(c.confirmPin);
+      if (!/^\d{4,6}$/.test(np)) { toast("الرقم السري يجب أن يكون من 4 إلى 6 أرقام"); return false; }
+      if (np !== cp) { toast("الرقمان غير متطابقين"); return false; }
+      db.set.wipePin = hashPin(np); lg("تغيير الرقم السري للحذف (PIN)"); save(); render(); toast("تم تغيير الرقم السري للحذف ✓"); return true;
+    }
+    const v = await ask("تعيين الرقم السري للحذف (PIN)", [
+      {k: "newPin", label: "أدخل رقماً سرياً جديداً (4 إلى 6 أرقام)", type: "password", inputmode: "numeric", maxlength: 6, autocomplete: "off"},
+      {k: "confirmPin", label: "تأكيد الرقم السري", type: "password", inputmode: "numeric", maxlength: 6, autocomplete: "off"}
+    ], "تعيين الرقم السري");
+    if (!v) return false;
+    const np = normDigits(v.newPin), cp = normDigits(v.confirmPin);
+    if (!/^\d{4,6}$/.test(np)) { toast("الرقم السري يجب أن يكون من 4 إلى 6 أرقام"); return false; }
+    if (np !== cp) { toast("الرقمان غير متطابقين"); return false; }
+    db.set.wipePin = hashPin(np); lg("تعيين الرقم السري للحذف (PIN)"); save(); render(); toast("تم تعيين الرقم السري للحذف ✓"); return true;
+  }
+  async function requireWipePin(actionLabel){
+    if (db.users.length && (!CU || CU.role !== "admin")) { toast("هذا الإجراء للمدير فقط"); return false; }
+    if (!db.set.wipePin) {
+      const okSet = await setWipePinFlow();
+      return okSet;
+    }
+    const v = await ask("تأكيد: " + actionLabel, [
+      {k: "pin", label: "أدخل الرقم السري للحذف (PIN)", type: "password", inputmode: "numeric", maxlength: 6, autocomplete: "off"}
+    ], "تأكيد");
+    if (!v) return false;
+    if (!verifyPin(v.pin)) { toast("❌ الرقم السري غير صحيح"); return false; }
+    return true;
+  }
   const loginHTML = () => `<div class="card" style="max-width:360px;margin:30px auto"><h2>تسجيل الدخول</h2><label>اسم المستخدم</label><input id="lu" autocomplete="username"><label>كلمة المرور</label><input id="lp" type="password" autocomplete="current-password"><div class="acts"><button class="btn main" data-act="login">دخول</button></div></div>`;
   P.users = () => `<div class="card"><h2><span>المستخدمون والصلاحيات</span><button class="btn main" data-act="nuser">+ مستخدم</button></h2>${tbl(["الاسم", "المستخدم", "الصلاحية", ""], db.users.map(u => [esc(u.name), esc(u.user), esc((ROLES[u.role] || ["—"])[0]), B("pwuser", u.id, "تغيير كلمة المرور") + B("duser", u.id, "حذف", "d")]))}
     <p class="muted" style="margin-top:8px">ما دمت لم تُضف مستخدماً يفتح البرنامج مباشرة. أول مستخدم يجب أن يكون «مدير». هذا قفل لشاشة البرنامج على هذا الجهاز وليس تشفيراً للبيانات، وكل متصفح له بياناته المستقلة. خذ نسخة احتياطية دائماً، فنسيان كلمة مرور المدير الوحيد يعني فقدان الدخول.</p></div>`;
@@ -628,7 +709,7 @@ const FIREBASE_CONFIG = {
   function demo(){
     const n = EMPTY(); n.set.company = db.set.company; n.set.currency = db.set.currency; n.set.cashOpen = 100000; n.set.lastBackup = Date.now();
     n.whs = [["w1", "مخزن الخامات الرئيسي"], ["w2", "مخزن قسم العصير"], ["w3", "مخزن المنتج التام"]].map(x => ({id: x[0], name: x[1]}));
-    n.items = [["r1", "101", "مركز تفاح", "مواد تصنيع / خامات", "كيلو", "raw"], ["r2", "102", "علبة فارغة", "مواد تغليف", "عدد", "raw"], ["r3", "103", "كرتونة", "كراتين", "عدد", "raw"], ["r4", "104", "سكوتش", "مواد تغليف", "رول", "raw"], ["r5", "105", "إسنس تفاح", "مواد تصنيع / خامات", "لتر", "raw"], ["f1", "106", "عصير تفاح (كرتونة 24)", "منتج تام", "كرتونة", "fin"]]
+    n.items = [["r1", "101", "مركز تفاح", "مواد خام", "كيلو", "raw"], ["r2", "102", "علبة فارغة", "مواد تغليف", "عدد", "raw"], ["r3", "103", "كرتونة", "كراتين", "عدد", "raw"], ["r4", "104", "سكوتش", "مواد تغليف", "رول", "raw"], ["r5", "105", "إسنس تفاح", "مواد خام", "لتر", "raw"], ["f1", "106", "عصير تفاح (كرتونة 24)", "منتج تام", "كرتونة", "fin"]]
       .map(x => ({id: x[0], code: x[1], name: x[2], group: x[3], unit: x[4], kind: x[5], bom: x[0] === "f1" ? [{iid: "r1", qty: 3}, {iid: "r2", qty: 24}, {iid: "r3", qty: 1}, {iid: "r4", qty: .02}, {iid: "r5", qty: .05}] : []}));
     n.customers = [["c0", "محلات الأمل", "01000000001", 4500], ["c1", "سوبر ماركت النور", "01000000002", 0]].map(x => ({id: x[0], name: x[1], phone: x[2], open: x[3]}));
     n.suppliers = [["s0", "مورد خامات", "01100000001", 8000], ["s1", "مورد تعبئة", "01100000002", 0]].map(x => ({id: x[0], name: x[1], phone: x[2], open: x[3]}));
@@ -858,7 +939,7 @@ const FIREBASE_CONFIG = {
   /* ===== وحدات مرنة + زر الخزينة + فلتر الجرد + تقرير التصنيع ===== */
   const allUnits = () => [...new Set([...C.units, "شيكارة", "طن", "متر", ...(db.set.units || [])])];
   const _ask0 = ask;
-  ask = async function(t, f, ok){ f = sideFields(f); const p0 = _ask0(t, f, ok); injectUnitBtn(); injectGroupBtn(); syncSide(); const v = await p0; if (v && v.side !== undefined) { const a0 = Math.abs(+v.open || 0); v.open = v.side === "neg" ? -a0 : a0; delete v.side; } if (v && v.unit === "__new") { const n = await _ask0("وحدة قياس جديدة", [{k: "u", label: "اسم الوحدة (مثال: شيكارة، طن، متر)"}]); const u = n && (n.u || "").trim();
+  ask = async function(t, f, ok){ f = sideFields(f); const p0 = _ask0(t, f, ok); injectUnitBtn(); injectGroupBtn(); syncSide(); syncBomGrp(); const v = await p0; if (v && v.side !== undefined) { const a0 = Math.abs(+v.open || 0); v.open = v.side === "neg" ? -a0 : a0; delete v.side; } if (v && v.unit === "__new") { const n = await _ask0("وحدة قياس جديدة", [{k: "u", label: "اسم الوحدة (مثال: شيكارة، طن، متر)"}]); const u = n && (n.u || "").trim();
       if (u) { db.set.units = db.set.units || []; if (!allUnits().includes(u)) db.set.units.push(u); save(); v.unit = u; } else v.unit = allUnits()[0]; }
       if (v && v.group === "__new") { const n = await _ask0("مجموعة أصناف جديدة", [{k: "g", label: "اسم المجموعة (مثال: كراتين، مواد تغليف، استيكرات)"}]); const g = n && (n.g || "").trim();
       if (g) { addGroup(g); v.group = g; } else v.group = allGroups()[0]; } return v; };
@@ -889,6 +970,10 @@ const FIREBASE_CONFIG = {
     b.onclick = () => { const g = (window.prompt("اسم المجموعة الجديدة (مثال: كراتين، مواد تغليف، استيكرات)") || "").trim(); if (!g) return; addGroup(g);
       if (![...sel.options].some(o => o.value === g)) sel.add(new Option(g, g), sel.options[sel.options.length - 1]); sel.value = g; };
     sel.insertAdjacentElement("afterend", b); };
+  const syncBomGrp = () => { const d = $("dlg"), g = d.querySelector('select[name="grp"]'), s = d.querySelector('select[name="iid"]'); if (!g || !s) return;
+    g.addEventListener("change", () => { const cur = s.value; const list = rawItemsByGroup(g.value);
+      s.innerHTML = `<option value="">— اختر المكوّن —</option>` + list.map(i => `<option value="${esc(i.id)}">${esc(i.name)} (${esc(i.unit)})</option>`).join("");
+      if (list.some(i => i.id === cur)) s.value = cur; else s.value = ""; }); };
   const _a2 = P.acct; P.acct = () => { let r = _a2(); if (["tb", "is", "bs"].includes(AV)) r = r.replace('<div class="acts">', '<div class="acts"><button class="btn" data-act="x-fsprint">🖨️ طباعة ' + {tb: "ميزان المراجعة", is: "قائمة الدخل", bs: "الميزانية"}[AV] + '</button> ');
     if (AV === "je") r = r.replace(/<label>حتى تاريخ <input type="date" id="xd" value="[^"]*"><\/label>/, `<label>من تاريخ <input type="date" id="xf" value="${AF}"></label> <label>إلى تاريخ <input type="date" id="xd" value="${AD}"></label> <button class="btn" data-act="x-all">عرض الكل</button> <button class="btn" data-act="x-jprint">🖨️ طباعة القيود</button>`); return r; };
   const jRows = () => journal().filter(j => j.d <= AD && j.d >= AF && (!AT || j.type === AT)).flatMap(j => j.ls.map((l, i) => [i ? "" : (j.d < "1" ? "—" : j.d), i ? "" : esc(j.ref), l[0] + " " + esc(accName(l[0])), l[1] ? money(l[1]) : "", l[2] ? money(l[2]) : ""]));
@@ -918,7 +1003,7 @@ const FIREBASE_CONFIG = {
   const TSEC = {sales: ["sales"], rs: ["sales"], pur: ["pur"], rp: ["pur"], cust: ["party"], supp: ["party"], items: ["items"], alerts: ["items"], imp: ["items"], bom: ["prod"], prod: ["prod"], whs: ["whs", "trf"], inv: ["inv"], cash: ["cash"], inq: ["sales", "pur", "party"], rep: ["fin"], acct: ["jv", "fin"]};
   okTab = t => { if (!CU) return !db.users.length; if (CU.role === "admin" || t === "home" || t === "msgs") return true; const s = TSEC[t]; return !!s && s.some(x => lvlOf(CU, x) >= 1); };
   const WS = {nitem: "items", eitem: "items", ditem: "items", nfin: "items", "x-batch": "items", "x-dbatch": "items", imfile: "items", imgo: "items", addbom: "prod", ebom: "prod", rmbom: "prod", saveprod: "prod", dprod: "prod", nwh: "whs", dwh: "whs", nopen: "whs", copen: "whs", ntr: "trf", dtr: "trf", "x-cnt": "inv", "x-dsv": "inv", nparty: "party", eparty: "party", dparty: "party", pay: "party", "x-cashpay": ["cash", "party"], nexp: "cash", dexp: "cash", "x-man": "jv", "x-dman": "jv", "x-nacc": "jv", "x-eacc": "jv"};
-  const needSec = a => WS[a] || (["save", "savep", "addline", "rmline", "ddoc", "x-rsv", "x-rad", "x-rdl", "x-rdel"].includes(a) ? (tab === "sales" || tab === "rs" ? "sales" : tab === "pur" || tab === "rp" ? "pur" : ["sales", "pur"]) : ["duser", "nuser", "pwuser", "backup", "restore", "wipe", "demo", "settings", "logo", "rmlogo"].includes(a) ? "__admin" : null);
+  const needSec = a => WS[a] || (["save", "savep", "addline", "rmline", "ddoc", "x-rsv", "x-rad", "x-rdl", "x-rdel"].includes(a) ? (tab === "sales" || tab === "rs" ? "sales" : tab === "pur" || tab === "rp" ? "pur" : ["sales", "pur"]) : ["duser", "nuser", "pwuser", "backup", "restore", "wipe", "demo", "setwipepin", "settings", "logo", "rmlogo"].includes(a) ? "__admin" : null);
   const blocked = a => CU && CU.role !== "admin" && needSec(a) && !canEd(needSec(a));
   $("main").addEventListener("click", async e => { const b = e.target.closest("[data-act]"); if (!b || !CU) return; const a = b.dataset.act;
     if (blocked(a)) { e.stopImmediatePropagation(); e.preventDefault(); return toast("صلاحيتك «عرض فقط» في هذا القسم"); }
@@ -1010,8 +1095,8 @@ const FIREBASE_CONFIG = {
   $("main").addEventListener("change", e => { const t = e.target;
     if (t.dataset.f === "pid" && tab === "pur") setTimeout(render, 0);
     if (t.dataset.so === undefined) return; const d = D.pur, o = byId(db.supplyorders || [], t.value); d.so = t.value;
-    if (o) { let l = d.lines.find(x => !x.iid && !x.so); if (!l) d.lines.push(l = {iid: "", qty: "", price: ""}); l.iid = o.iid; l.price = o.price; l.qty = soRem(o); l.so = o.id; }
-    else { d.lines = d.lines.filter(l => !l.so); if (!d.lines.length) d.lines.push({iid: "", qty: "", price: ""}); } render(); });
+    if (o) { let l = d.lines.find(x => !x.iid && !x.so); if (!l) d.lines.push(l = {iid: "", grp: "", qty: "", price: ""}); l.iid = o.iid; l.grp = (byId(db.items, o.iid) || {}).group || ""; l.price = o.price; l.qty = soRem(o); l.so = o.id; }
+    else { d.lines = d.lines.filter(l => !l.so); if (!d.lines.length) d.lines.push({iid: "", grp: "", qty: "", price: ""}); } render(); });
   $("main").addEventListener("click", async e => { const b = e.target.closest("[data-act]"); if (!b) return; const a = b.dataset.act;
     if (a === "x-sv2") { S.view = b.dataset.id; render(); }
     else if (a === "x-nso") { const v = await ask("أمر توريد جديد", [{k: "pid", label: "المورد", options: db.suppliers.map(s => [s.id, s.name])}, {k: "iid", label: "الصنف", options: db.items.map(i => [i.id, i.name + " (" + i.unit + ")"])}, {k: "qty", label: "الكمية المتفق عليها", type: "number"}, {k: "price", label: "سعر الوحدة المتفق عليه", type: "number"}, {k: "date", label: "التاريخ", type: "date", value: today()}, {k: "note", label: "ملاحظات"}]); if (!v) return;
@@ -1023,7 +1108,7 @@ const FIREBASE_CONFIG = {
   /* ===== نموذج Excel جاهز للاستيراد ===== */
   $("main").addEventListener("click", e => { if (!e.target.closest('[data-act="x-tpl"]')) return; const t = IM.t, hd = IMC[t].split(" | "), wn = (db.whs[0] || {}).name || "المخزن الرئيسي", d0 = today();
     const ex = {items: [["101", "عصير تفاح 1 لتر", "منتج تام", "كرتونة", "منتج", wn, 100, 25, 20, d0, addD(d0, 180)], ["102", "كرتونة فارغة", "كراتين", "قطعة", "خامة", wn, 500, 2, 100, "", ""], ["103", "علبة فارغة", "مواد تغليف", "قطعة", "خامة", wn, 500, 2, 100, "", ""]], supp: [["شركة المثال للتوريدات", "01000000000", 0, "ملاحظة اختيارية"]], cust: [["محل المثال", "01000000000", 0, "ملاحظة اختيارية"]]}[t];
-    const tips = {items: ["الكود: كود الصنف (اختياري، مثل 101، 102).", "المجموعة: مثل (كراتين، مواد تغليف، مواد تصنيع / خامات، منتج تام، مستلزمات أخرى). أي مجموعة جديدة تُحفظ تلقائياً.", "النوع: اكتب «خامة» أو «منتج».", "المخزن: اسم مخزن موجود في البرنامج (لو الكمية صفر اتركه فارغاً).", "الكمية وسعر الوحدة: رصيد افتتاحي للصنف في المخزن.", "حد الطلب (اختياري): يظهر التنبيه عند اقتراب الرصيد منه.", "تاريخ الإنتاج والانتهاء (اختياري): بصيغة 2026-12-31 أو 31/12/2026."], supp: ["رصيد سابق: رقم موجب = مستحق للمورد علينا، رقم سالب = المورد مدين لنا."], cust: ["رصيد سابق: رقم موجب = العميل مدين لنا، رقم سالب = للعميل رصيد دائن عندنا."]}[t].concat(["اكتب بياناتك في الورقة الأولى «البيانات» تحت العناوين، ولا تغيّر ترتيب الأعمدة.", "الأسماء الموجودة في البرنامج تُتجاهل عند الاستيراد.", "ورقة «مثال» للاطلاع فقط ولا تُستورد."]);
+    const tips = {items: ["الكود: كود الصنف (اختياري، مثل 101، 102).", "المجموعة: مثل (مواد خام، كراتين، مواد تغليف، مواد تصنيع / خامات، منتج تام، مستلزمات أخرى). أي مجموعة جديدة تُحفظ تلقائياً.", "النوع: اكتب «خامة» أو «منتج».", "المخزن: اسم مخزن موجود في البرنامج (لو الكمية صفر اتركه فارغاً).", "الكمية وسعر الوحدة: رصيد افتتاحي للصنف في المخزن.", "حد الطلب (اختياري): يظهر التنبيه عند اقتراب الرصيد منه.", "تاريخ الإنتاج والانتهاء (اختياري): بصيغة 2026-12-31 أو 31/12/2026."], supp: ["رصيد سابق: رقم موجب = مستحق للمورد علينا، رقم سالب = المورد مدين لنا."], cust: ["رصيد سابق: رقم موجب = العميل مدين لنا، رقم سالب = للعميل رصيد دائن عندنا."]}[t].concat(["اكتب بياناتك في الورقة الأولى «البيانات» تحت العناوين، ولا تغيّر ترتيب الأعمدة.", "الأسماء الموجودة في البرنامج تُتجاهل عند الاستيراد.", "ورقة «مثال» للاطلاع فقط ولا تُستورد."]);
     const nm = {items: "أصناف", supp: "موردين", cust: "عملاء"}[t];
     if (typeof XLSX !== "undefined") { try { const wb = XLSX.utils.book_new(); wb.Workbook = {Views: [{RTL: true}]};
       [["البيانات", [hd]], ["مثال", [hd].concat(ex)], ["تعليمات", tips.map(x => [x])]].forEach(s => { const ws = XLSX.utils.aoa_to_sheet(s[1]); ws["!cols"] = hd.map(() => ({wch: 22})); XLSX.utils.book_append_sheet(wb, ws, s[0]); });
